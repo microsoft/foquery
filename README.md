@@ -45,6 +45,8 @@ const childRoot = new FoQueryRootNode(window, "FrameRoot");
 connectFoQueryChildFrame(childRoot, { parentOrigin: "https://app.example" });
 ```
 
+`targetOrigin` and `parentOrigin` are required. `"*"` is allowed and accepts any origin, so only use it when every document on the other side is trusted.
+
 Child-originated `requestFocus()` calls are forwarded to the owning FoQuery app root. Public focus requests share one app-wide transaction within that root window and its iframe subtree; if a new request arrives while an iframe is reporting the final delegated focus result, FoQuery waits briefly for that result before starting the next transaction.
 
 Local child paths are scoped through the source iframe:

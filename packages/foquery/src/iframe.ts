@@ -85,7 +85,12 @@ export interface FoQueryIFrameParentOptions {
    * by the child document loaded in `iframe` (messages whose `source` is its contentWindow).
    */
   frameId?: string;
-  targetOrigin?: string;
+  /**
+   * Origin of the document loaded in the iframe (e.g. `"https://child.example"`). Messages
+   * from other origins are ignored and messages are only posted to it. `"*"` accepts any
+   * origin; only use it when every document the iframe may load is trusted.
+   */
+  targetOrigin: string;
   verifySource?: boolean;
   arbiter?: (candidates: Types.XmlElement[]) => Types.XmlElement;
   focus?: string;
@@ -93,7 +98,12 @@ export interface FoQueryIFrameParentOptions {
 
 export interface FoQueryChildFrameOptions {
   frameId?: string;
-  parentOrigin?: string;
+  /**
+   * Origin of the parent document (e.g. `"https://app.example"`). Messages from other
+   * origins are ignored and messages are only posted to it. `"*"` accepts any origin; only
+   * use it when every document that may embed this frame is trusted.
+   */
+  parentOrigin: string;
   /**
    * Only accept messages whose `source` is the parent window. Defaults to `true`.
    * Disable when the parent frame's code drives this frame from its own JS realm
@@ -139,15 +149,16 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
     name: string,
     root: Types.RootNode,
     iframe: HTMLIFrameElement,
-    options?: FoQueryIFrameParentOptions,
+    options: FoQueryIFrameParentOptions,
   ) {
+    const targetOrigin = requireOrigin(options?.targetOrigin, "targetOrigin");
     super(name, root, options);
     this._frameRoot = root;
     this.iframe = iframe;
-    this._explicitFrameId = options?.frameId !== undefined;
-    this._frameId = options?.frameId ?? createFrameId();
-    this._targetOrigin = options?.targetOrigin ?? "*";
-    this._verifySource = options?.verifySource ?? true;
+    this._explicitFrameId = options.frameId !== undefined;
+    this._frameId = options.frameId ?? createFrameId();
+    this._targetOrigin = targetOrigin;
+    this._verifySource = options.verifySource ?? true;
 
     this.xmlElement.setAttribute("foquery-iframe", "true");
     (this.xmlElement as Types.XmlElement).foQueryIFrameParentNode = this.node;
@@ -418,15 +429,15 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
 
 export function connectFoQueryChildFrame(
   rootNode: Types.FoQueryRootNode,
-  options?: FoQueryChildFrameOptions,
+  options: FoQueryChildFrameOptions,
 ): FoQueryChildFrameConnection {
+  const parentOrigin = requireOrigin(options?.parentOrigin, "parentOrigin");
   if (activeChildFrameConnections.has(rootNode)) {
     throw new Error("FoQuery child frame root is already connected");
   }
 
-  const frameId = options?.frameId ?? createFrameId();
-  const parentOrigin = options?.parentOrigin ?? "*";
-  const verifySource = options?.verifySource ?? true;
+  const frameId = options.frameId ?? createFrameId();
+  const verifySource = options.verifySource ?? true;
   const win = rootNode.root.window;
   const originalRequestFocus = rootNode.requestFocus.bind(rootNode);
   const originalRootRequestFocus = rootNode.root.requestFocus;
@@ -616,6 +627,16 @@ export function serializeFoQueryTree(xmlElement: Types.XmlElement): SerializedFo
       serializeFoQueryTree(child as Types.XmlElement),
     ),
   };
+}
+
+/** @internal Origins are required so that accepting any sender (`"*"`) is a deliberate choice. */
+export function requireOrigin(origin: unknown, optionName: string): string {
+  if (typeof origin !== "string" || origin === "") {
+    throw new TypeError(
+      `FoQuery iframe: \`${optionName}\` is required. Pass the other frame's origin, or "*" to accept any origin.`,
+    );
+  }
+  return origin;
 }
 
 function mayPostTo(win: Window, targetOrigin: string): boolean {

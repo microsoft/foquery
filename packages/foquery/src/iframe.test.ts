@@ -369,7 +369,9 @@ describe("FoQuery iframe support", () => {
     const iframe = document.createElement("iframe");
     document.body.appendChild(iframe);
     const rootNode = new FoQueryRootNode(window);
-    const parent = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe);
+    const parent = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
+    });
 
     rootNode.appendParent(parent);
 
@@ -389,6 +391,7 @@ describe("FoQuery iframe support", () => {
     const rootNode = new FoQueryRootNode(window);
     const message = new FoQueryParentNode("message", rootNode.root);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
 
@@ -429,6 +432,7 @@ describe("FoQuery iframe support", () => {
     document.body.appendChild(iframe);
     const rootNode = new FoQueryRootNode(window);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
     rootNode.appendParent(frame);
@@ -772,6 +776,7 @@ describe("FoQuery iframe support", () => {
     const messages = new FoQueryParentNode("messages", rootNode.root);
     const message = new FoQueryParentNode("message", rootNode.root);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
 
@@ -818,6 +823,7 @@ describe("FoQuery iframe support", () => {
     const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
     const rootNode = new FoQueryRootNode(window);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
     rootNode.appendParent(frame);
@@ -884,7 +890,10 @@ describe("FoQuery iframe support", () => {
     const childCheck = vi.fn(() => checksPass);
     card.registerCheck(childCheck);
     const postMessageSpy = vi.spyOn(window.parent, "postMessage");
-    const connection = connectFoQueryChildFrame(rootNode, { frameId: "child-frame" });
+    const connection = connectFoQueryChildFrame(rootNode, {
+      parentOrigin: "*",
+      frameId: "child-frame",
+    });
 
     window.dispatchEvent(
       new MessageEvent("message", {
@@ -933,6 +942,7 @@ describe("FoQuery iframe support", () => {
     const rootNode = new FoQueryRootNode(window);
     const arbiter = vi.fn((candidates: Types.XmlElement[]) => candidates[1]);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
       focus: ".//DefaultFocusable",
       arbiter,
@@ -998,9 +1008,11 @@ describe("FoQuery iframe support", () => {
     const rootArbiter = vi.fn((candidates: Types.XmlElement[]) => candidates[1]);
     const rootNode = new FoQueryRootNode(window, "Root", { arbiter: rootArbiter });
     const leftFrame = new FoQueryIFrameParentNode("LeftFrame", rootNode.root, leftIframe, {
+      targetOrigin: "*",
       frameId: "left-frame",
     });
     const rightFrame = new FoQueryIFrameParentNode("RightFrame", rootNode.root, rightIframe, {
+      targetOrigin: "*",
       frameId: "right-frame",
     });
     rootNode.appendParent(leftFrame);
@@ -1046,6 +1058,7 @@ describe("FoQuery iframe support", () => {
     const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
     const rootNode = new FoQueryRootNode(window);
     const frame = new FoQueryIFrameParentNode("OuterFrame", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "outer-frame",
     });
 
@@ -1096,6 +1109,7 @@ describe("FoQuery iframe support", () => {
     const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
     const rootNode = new FoQueryRootNode(window);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
     rootNode.appendParent(frame);
@@ -1140,6 +1154,7 @@ describe("FoQuery iframe support", () => {
     const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
     const rootNode = new FoQueryRootNode(window);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
     rootNode.appendParent(frame);
@@ -1191,6 +1206,7 @@ describe("FoQuery iframe support", () => {
     const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
     const rootNode = new FoQueryRootNode(window);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
     rootNode.appendParent(frame);
@@ -1231,6 +1247,7 @@ describe("FoQuery iframe support", () => {
     const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
     const rootNode = new FoQueryRootNode(window);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
     rootNode.appendParent(frame);
@@ -1353,6 +1370,7 @@ describe("FoQuery iframe support", () => {
     const rootNode = new FoQueryRootNode(window);
     const local = new FoQueryParentNode("Local", rootNode.root);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
     rootNode.appendParent(frame);
@@ -1398,6 +1416,7 @@ describe("FoQuery iframe support", () => {
     const rootNode = new FoQueryRootNode(window);
     const local = new FoQueryParentNode("Local", rootNode.root);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
     rootNode.appendParent(frame);
@@ -1428,6 +1447,7 @@ describe("FoQuery iframe support", () => {
     const rootNode = new FoQueryRootNode(window);
     const local = new FoQueryParentNode("Local", rootNode.root);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
     rootNode.appendParent(frame);
@@ -1467,6 +1487,7 @@ describe("FoQuery iframe support", () => {
     const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
     const rootNode = new FoQueryRootNode(window);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
     try {
@@ -1520,6 +1541,7 @@ describe("FoQuery iframe support", () => {
     const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
     const rootNode = new FoQueryRootNode(window);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
     rootNode.appendParent(frame);
@@ -1544,6 +1566,7 @@ describe("FoQuery iframe support", () => {
     const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
     const rootNode = new FoQueryRootNode(window);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
     rootNode.appendParent(frame);
@@ -1574,9 +1597,11 @@ describe("FoQuery iframe support", () => {
     const rightPostMessageSpy = vi.spyOn(rightIframe.contentWindow!, "postMessage");
     const rootNode = new FoQueryRootNode(window);
     const leftFrame = new FoQueryIFrameParentNode("LeftFrame", rootNode.root, leftIframe, {
+      targetOrigin: "*",
       frameId: "left-frame",
     });
     const rightFrame = new FoQueryIFrameParentNode("RightFrame", rootNode.root, rightIframe, {
+      targetOrigin: "*",
       frameId: "right-frame",
     });
     rootNode.appendParent(leftFrame);
@@ -1622,7 +1647,10 @@ describe("FoQuery iframe support", () => {
     card.appendLeaf(new FoQueryLeafNode(["DefaultFocusable"], rootNode.root), button);
 
     const postMessageSpy = vi.spyOn(window.parent, "postMessage");
-    const connection = connectFoQueryChildFrame(rootNode, { frameId: "child-frame" });
+    const connection = connectFoQueryChildFrame(rootNode, {
+      parentOrigin: "*",
+      frameId: "child-frame",
+    });
 
     window.dispatchEvent(
       new MessageEvent("message", {
@@ -1661,7 +1689,10 @@ describe("FoQuery iframe support", () => {
   it("posts child-originated requestFocus calls upward", async () => {
     const rootNode = new FoQueryRootNode(window);
     const postMessageSpy = vi.spyOn(window.parent, "postMessage");
-    const connection = connectFoQueryChildFrame(rootNode, { frameId: "child-frame" });
+    const connection = connectFoQueryChildFrame(rootNode, {
+      parentOrigin: "*",
+      frameId: "child-frame",
+    });
 
     const request = rootNode.requestFocus("//Card/DefaultFocusable");
 
@@ -1702,15 +1733,19 @@ describe("FoQuery iframe support", () => {
 
   it("rejects duplicate child-frame connections on the same root", () => {
     const rootNode = new FoQueryRootNode(window);
-    const firstConnection = connectFoQueryChildFrame(rootNode, { frameId: "child-frame" });
+    const firstConnection = connectFoQueryChildFrame(rootNode, {
+      parentOrigin: "*",
+      frameId: "child-frame",
+    });
 
-    expect(() => connectFoQueryChildFrame(rootNode, { frameId: "duplicate-child-frame" })).toThrow(
-      "FoQuery child frame root is already connected",
-    );
+    expect(() =>
+      connectFoQueryChildFrame(rootNode, { parentOrigin: "*", frameId: "duplicate-child-frame" }),
+    ).toThrow("FoQuery child frame root is already connected");
 
     firstConnection.dispose();
 
     const secondConnection = connectFoQueryChildFrame(rootNode, {
+      parentOrigin: "*",
       frameId: "replacement-child-frame",
     });
     secondConnection.dispose();
@@ -1721,11 +1756,15 @@ describe("FoQuery iframe support", () => {
     const iframe = document.createElement("iframe");
     document.body.appendChild(iframe);
     const nestedFrame = new FoQueryIFrameParentNode("NestedFrame", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "nested-frame",
     });
     rootNode.appendParent(nestedFrame);
     const postMessageSpy = vi.spyOn(window.parent, "postMessage");
-    const connection = connectFoQueryChildFrame(rootNode, { frameId: "child-frame" });
+    const connection = connectFoQueryChildFrame(rootNode, {
+      parentOrigin: "*",
+      frameId: "child-frame",
+    });
 
     dispatchFrameMessage(iframe, {
       source: FOQUERY_FRAME_MESSAGE_SOURCE,
@@ -1758,12 +1797,16 @@ describe("FoQuery iframe support", () => {
     const iframe = document.createElement("iframe");
     document.body.appendChild(iframe);
     const levelTwoFrame = new FoQueryIFrameParentNode("LevelTwoFrame", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "level-two-frame",
     });
     rootNode.appendParent(levelOne);
     levelOne.appendParent(levelTwoFrame);
     const postMessageSpy = vi.spyOn(window.parent, "postMessage");
-    const connection = connectFoQueryChildFrame(rootNode, { frameId: "child-frame" });
+    const connection = connectFoQueryChildFrame(rootNode, {
+      parentOrigin: "*",
+      frameId: "child-frame",
+    });
 
     dispatchFrameMessage(iframe, {
       source: FOQUERY_FRAME_MESSAGE_SOURCE,
@@ -1866,6 +1909,30 @@ describe("FoQuery iframe support", () => {
   });
 
   describe("corner cases", () => {
+    it("requires explicit origins", () => {
+      const rootNode = new FoQueryRootNode(window);
+      const iframe = document.createElement("iframe");
+      const missing = {} as { targetOrigin: string; parentOrigin: string };
+
+      expect(() => new FoQueryIFrameParentNode("Frame", rootNode.root, iframe, missing)).toThrow(
+        /targetOrigin.*"\*"/,
+      );
+      expect(
+        () =>
+          new FoQueryIFrameParentNode(
+            "Frame",
+            rootNode.root,
+            iframe,
+            undefined as unknown as { targetOrigin: string },
+          ),
+      ).toThrow(TypeError);
+      expect(() => connectFoQueryChildFrame(rootNode, missing)).toThrow(/parentOrigin.*"\*"/);
+      expect(() => connectFoQueryChildFrame(rootNode, { parentOrigin: "" })).toThrow(TypeError);
+
+      // A rejected call must not leave the root marked as connected.
+      connectFoQueryChildFrame(rootNode, { parentOrigin: "*" }).dispose();
+    });
+
     function frameMessage(data: Record<string, unknown>) {
       return {
         source: FOQUERY_FRAME_MESSAGE_SOURCE,
@@ -1893,6 +1960,7 @@ describe("FoQuery iframe support", () => {
       postMessageSpy.mockClear();
       const rootNode = new FoQueryRootNode(window);
       const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+        targetOrigin: "*",
         frameId: "card-frame",
       });
       rootNode.appendParent(frame);
@@ -1926,6 +1994,7 @@ describe("FoQuery iframe support", () => {
       postMessageSpy.mockClear();
       const rootNode = new FoQueryRootNode(window);
       const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+        targetOrigin: "*",
         frameId: "card-frame",
       });
       rootNode.appendParent(frame);
@@ -1961,7 +2030,10 @@ describe("FoQuery iframe support", () => {
       rootNode.appendParent(card);
       const postMessageSpy = vi.spyOn(window.parent, "postMessage");
       postMessageSpy.mockClear();
-      const connection = connectFoQueryChildFrame(rootNode, { frameId: "child-frame" });
+      const connection = connectFoQueryChildFrame(rootNode, {
+        parentOrigin: "*",
+        frameId: "child-frame",
+      });
       const button = createButton(document, "Late");
       const focusSpy = vi.spyOn(button, "focus");
 
@@ -2005,7 +2077,10 @@ describe("FoQuery iframe support", () => {
       const rootNode = new FoQueryRootNode(window);
       const card = new FoQueryParentNode("Card", rootNode.root);
       rootNode.appendParent(card);
-      const connection = connectFoQueryChildFrame(rootNode, { frameId: "child-frame" });
+      const connection = connectFoQueryChildFrame(rootNode, {
+        parentOrigin: "*",
+        frameId: "child-frame",
+      });
       const button = createButton(document, "Late");
       const focusSpy = vi.spyOn(button, "focus");
 
@@ -2034,7 +2109,10 @@ describe("FoQuery iframe support", () => {
       const rootNode = new FoQueryRootNode(window);
       const postMessageSpy = vi.spyOn(window.parent, "postMessage");
       postMessageSpy.mockClear();
-      const connection = connectFoQueryChildFrame(rootNode, { frameId: "child-frame" });
+      const connection = connectFoQueryChildFrame(rootNode, {
+        parentOrigin: "*",
+        frameId: "child-frame",
+      });
 
       try {
         const request = rootNode.requestFocus("//Card/DefaultFocusable");
@@ -2059,7 +2137,10 @@ describe("FoQuery iframe support", () => {
       const rootNode = new FoQueryRootNode(window);
       const postMessageSpy = vi.spyOn(window.parent, "postMessage");
       postMessageSpy.mockClear();
-      const connection = connectFoQueryChildFrame(rootNode, { frameId: "child-frame" });
+      const connection = connectFoQueryChildFrame(rootNode, {
+        parentOrigin: "*",
+        frameId: "child-frame",
+      });
 
       const request = rootNode.requestFocus("//Card/DefaultFocusable");
       connection.dispose();
@@ -2075,6 +2156,7 @@ describe("FoQuery iframe support", () => {
       postMessageSpy.mockClear();
       const rootNode = new FoQueryRootNode(window);
       const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+        targetOrigin: "*",
         frameId: "card-frame",
       });
       rootNode.appendParent(frame);
@@ -2130,6 +2212,7 @@ describe("FoQuery iframe support", () => {
       postMessageSpy.mockClear();
       const rootNode = new FoQueryRootNode(window);
       const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+        targetOrigin: "*",
         frameId: "card-frame",
       });
       rootNode.appendParent(frame);
@@ -2170,6 +2253,7 @@ describe("FoQuery iframe support", () => {
       const iframe = document.createElement("iframe");
       const rootNode = new FoQueryRootNode(window);
       const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+        targetOrigin: "*",
         frameId: "card-frame",
       });
       rootNode.appendParent(frame);
@@ -2197,7 +2281,10 @@ describe("FoQuery iframe support", () => {
       const focusSpy = vi.spyOn(button, "focus");
       rootNode.appendParent(card);
       card.appendLeaf(new FoQueryLeafNode(["DefaultFocusable"], rootNode.root), button);
-      const connection = connectFoQueryChildFrame(rootNode, { frameId: "child-frame" });
+      const connection = connectFoQueryChildFrame(rootNode, {
+        parentOrigin: "*",
+        frameId: "child-frame",
+      });
 
       try {
         dispatchFromParent(
@@ -2217,6 +2304,7 @@ describe("FoQuery iframe support", () => {
       }
 
       const lenientConnection = connectFoQueryChildFrame(rootNode, {
+        parentOrigin: "*",
         frameId: "child-frame",
         verifySource: false,
       });
@@ -2245,6 +2333,7 @@ describe("FoQuery iframe support", () => {
       const rootNode = new FoQueryRootNode(window);
       const frameId = 'frame"]\\ [x';
       const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+        targetOrigin: "*",
         frameId,
       });
       rootNode.appendParent(frame);
@@ -2265,6 +2354,7 @@ describe("FoQuery iframe support", () => {
       document.body.appendChild(iframe);
       const rootNode = new FoQueryRootNode(window);
       const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+        targetOrigin: "*",
         frameId: "card-frame",
       });
       rootNode.appendParent(frame);
@@ -2311,6 +2401,7 @@ describe("FoQuery iframe support", () => {
       document.body.appendChild(iframe);
       const rootNode = new FoQueryRootNode(window);
       const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+        targetOrigin: "*",
         frameId: "card-frame",
       });
       rootNode.appendParent(frame);
@@ -2350,6 +2441,7 @@ describe("FoQuery iframe support", () => {
       document.body.appendChild(iframe);
       const rootNode = new FoQueryRootNode(window);
       const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+        targetOrigin: "*",
         frameId: "card-frame",
       });
       rootNode.appendParent(frame);
@@ -2383,8 +2475,12 @@ describe("FoQuery iframe support", () => {
         const leftIframe = createActualCrossOriginLeafFrame("left-document");
         const rightIframe = createActualCrossOriginLeafFrame("right-document");
         const rootNode = new FoQueryRootNode(window);
-        const leftFrame = new FoQueryIFrameParentNode("Left", rootNode.root, leftIframe);
-        const rightFrame = new FoQueryIFrameParentNode("Right", rootNode.root, rightIframe);
+        const leftFrame = new FoQueryIFrameParentNode("Left", rootNode.root, leftIframe, {
+          targetOrigin: "*",
+        });
+        const rightFrame = new FoQueryIFrameParentNode("Right", rootNode.root, rightIframe, {
+          targetOrigin: "*",
+        });
         rootNode.appendParent(leftFrame);
         rootNode.appendParent(rightFrame);
 
@@ -2415,13 +2511,14 @@ describe("FoQuery iframe support", () => {
         document.body.append(explicitIframe, unverifiedIframe);
         const rootNode = new FoQueryRootNode(window);
         const explicit = new FoQueryIFrameParentNode("Explicit", rootNode.root, explicitIframe, {
+          targetOrigin: "*",
           frameId: "card-frame",
         });
         const unverified = new FoQueryIFrameParentNode(
           "Unverified",
           rootNode.root,
           unverifiedIframe,
-          { verifySource: false },
+          { targetOrigin: "*", verifySource: false },
         );
         rootNode.appendParent(explicit);
         rootNode.appendParent(unverified);
@@ -2454,7 +2551,9 @@ describe("FoQuery iframe support", () => {
         document.body.appendChild(iframe);
         const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
         const rootNode = new FoQueryRootNode(window);
-        const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe);
+        const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+          targetOrigin: "*",
+        });
         rootNode.appendParent(frame);
         postMessageSpy.mockClear();
 
@@ -2507,6 +2606,7 @@ describe("FoQuery iframe support", () => {
         postMessageSpy.mockClear();
         const rootNode = new FoQueryRootNode(window);
         const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+          targetOrigin: "*",
           frameId: "card-frame",
         });
         rootNode.appendParent(frame);
@@ -2555,6 +2655,7 @@ describe("FoQuery iframe support", () => {
         const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
         const rootNode = new FoQueryRootNode(window);
         const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+          targetOrigin: "*",
           frameId: "card-frame",
         });
         rootNode.appendParent(frame);
@@ -2598,7 +2699,10 @@ describe("FoQuery iframe support", () => {
       it("answers request-tree-state from the parent regardless of frameId", () => {
         const postMessageSpy = vi.spyOn(window.parent, "postMessage");
         const rootNode = new FoQueryRootNode(window);
-        const connection = connectFoQueryChildFrame(rootNode, { frameId: "child-frame" });
+        const connection = connectFoQueryChildFrame(rootNode, {
+          parentOrigin: "*",
+          frameId: "child-frame",
+        });
         postMessageSpy.mockClear();
 
         try {
@@ -2621,7 +2725,10 @@ describe("FoQuery iframe support", () => {
       it("coalesces synchronous tree changes into one tree-state message", async () => {
         const postMessageSpy = vi.spyOn(window.parent, "postMessage");
         const rootNode = new FoQueryRootNode(window);
-        const connection = connectFoQueryChildFrame(rootNode, { frameId: "child-frame" });
+        const connection = connectFoQueryChildFrame(rootNode, {
+          parentOrigin: "*",
+          frameId: "child-frame",
+        });
         const card = new FoQueryParentNode("Card", rootNode.root);
         postMessageSpy.mockClear();
 
@@ -2658,6 +2765,7 @@ describe("FoQuery iframe support", () => {
         const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
         const rootNode = new FoQueryRootNode(window);
         const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+          targetOrigin: "*",
           frameId: "card-frame",
         });
         rootNode.appendParent(frame);
@@ -2708,9 +2816,11 @@ describe("FoQuery iframe support", () => {
         const rightSpy = vi.spyOn(right.contentWindow!, "postMessage");
         const rootNode = new FoQueryRootNode(window);
         const leftFrame = new FoQueryIFrameParentNode("Left", rootNode.root, left, {
+          targetOrigin: "*",
           frameId: "shared",
         });
         const rightFrame = new FoQueryIFrameParentNode("Right", rootNode.root, right, {
+          targetOrigin: "*",
           frameId: "shared",
         });
         rootNode.appendParent(leftFrame);
@@ -2755,7 +2865,10 @@ describe("FoQuery iframe support", () => {
         const leaf = new FoQueryLeafNode(["Item"], rootNode.root);
         rootNode.appendLeaf(leaf, button);
         const postMessageSpy = vi.spyOn(window.parent, "postMessage");
-        const connection = connectFoQueryChildFrame(rootNode, { frameId: "focus-frame" });
+        const connection = connectFoQueryChildFrame(rootNode, {
+          parentOrigin: "*",
+          frameId: "focus-frame",
+        });
 
         try {
           // Let the initial tree-state announcements finish.

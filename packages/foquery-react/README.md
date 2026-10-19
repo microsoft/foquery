@@ -111,6 +111,8 @@ function ChildFrameApp() {
 
 The parent can focus into the iframe with `//message/CardInIframe//Card/DefaultFocusable`. Requests made inside the child frame are posted upward to the owning FoQuery app root and routed back down without exposing the parent tree to the child.
 
+`targetOrigin` and `parentOrigin` are required. Messages from other origins are ignored. `"*"` is allowed and accepts any origin, so only use it when every document on the other side is trusted.
+
 `frameId` is optional on both sides: `FoQueryIFrameParent` adopts the frameId announced by the document in its iframe.
 
 When the parent app renders the child React tree into a same-origin iframe itself (one JavaScript realm for both frames), set `verifySource={false}` and the same explicit `frameId` on both `FoQueryIFrameParent` and `FoQueryFrameProvider`.

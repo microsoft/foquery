@@ -17,7 +17,8 @@ export interface FoQueryIFrameParentProps {
   name: string;
   iframeRef: React.RefObject<HTMLIFrameElement | null>;
   frameId?: string;
-  targetOrigin?: string;
+  /** Origin of the iframe's document. `"*"` accepts any origin. */
+  targetOrigin: string;
   verifySource?: boolean;
   focus?: string;
   arbiter?: (candidates: Types.XmlElement[]) => Types.XmlElement;
@@ -77,7 +78,8 @@ export interface FoQueryFrameProviderProps {
   window: Window & typeof globalThis;
   rootName?: string;
   frameId?: string;
-  parentOrigin?: string;
+  /** Origin of the parent document. `"*"` accepts any origin. */
+  parentOrigin: string;
   verifySource?: boolean;
   children: React.ReactNode;
 }

@@ -80,7 +80,7 @@ export function appendIFrameParent(
   target: FoQueryDOMRoot | FoQueryDOMParent,
   iframe: HTMLIFrameElement,
   name: string,
-  options?: FoQueryIFrameParentOptions,
+  options: FoQueryIFrameParentOptions,
 ): FoQueryDOMIFrameParent {
   if (target instanceof FoQueryDOMRoot) {
     const rootTarget = target as unknown as DOMRootWithCore;
@@ -97,7 +97,7 @@ export function appendIFrameParent(
 
 export function connectFoQueryDOMChildFrame(
   root: FoQueryDOMRoot,
-  options?: FoQueryChildFrameOptions,
+  options: FoQueryChildFrameOptions,
 ) {
   const rootTarget = root as unknown as DOMRootWithCore;
   return connectFoQueryChildFrame(

@@ -91,6 +91,7 @@ export class FoQueryRequest implements Types.Request {
   private _unsubscribe: (() => void) | undefined;
   private _cancelOnInteraction: (() => void) | undefined;
   private _markOwnFocus: (() => void) | undefined;
+  private _clearOwnFocus: (() => void) | undefined;
   private _hasPendingStringFocus = false;
   private _pollTimerId: ReturnType<typeof setInterval> | undefined;
   private _focusOptions: FocusOptions | undefined;
@@ -199,6 +200,9 @@ export class FoQueryRequest implements Types.Request {
     this._markOwnFocus = () => {
       ownFocus = true;
     };
+    this._clearOwnFocus = () => {
+      ownFocus = false;
+    };
     doc.addEventListener("focusin", cancelHandler, true);
     doc.addEventListener("mousedown", cancelHandler, true);
     this._cancelOnInteraction = () => {
@@ -220,6 +224,7 @@ export class FoQueryRequest implements Types.Request {
     this._cancelOnInteraction?.();
     this._cancelOnInteraction = undefined;
     this._markOwnFocus = undefined;
+    this._clearOwnFocus = undefined;
     this._remoteFocusDelegationInProgress = false;
     this._delegatedFocusSupersedeRequested = false;
     this._delegatedRequest?.cancel();
@@ -470,12 +475,16 @@ export class FoQueryRequest implements Types.Request {
     if (!el) return;
 
     if (this._passesAllChecks(leaf, el)) {
-      this._doFocusLeaf(leaf, el);
-      return;
+      if (this._tryFocusLeaf(leaf, el)) {
+        this._resolve?.(RequestStatus.Succeeded);
+        return;
+      }
+      // The focus attempt itself may have ended the request (focus moved elsewhere).
+      if (!this._resolve) return;
     }
 
-    // Record pending for all candidates that failed checks
-    this._recordPendingChecks();
+    // Record pending for all candidates that failed checks (or could not take focus)
+    this._recordPendingChecks(leaf);
 
     // Some check failed — start polling all current candidates
     this._startPolling();
@@ -507,21 +516,27 @@ export class FoQueryRequest implements Types.Request {
     return true;
   }
 
-  private _doFocusLeaf(leaf: Types.LeafNode, el: HTMLElement): void {
-    if (leaf.focus) {
-      // Mark own focus before the callback so that any .focus() call inside
-      // the callback (on a child element) is recognized as ours and doesn't
-      // trigger a "focus-moved" cancellation.
-      this._markOwnFocus?.();
-      const result = leaf.focus();
-      if (result) {
-        this._resolve?.(RequestStatus.Succeeded);
-        return;
+  /**
+   * Returns whether focus landed. An element that can't take focus (hidden, disabled,
+   * detached, not focusable) is treated like one failing its checks: polling retries it.
+   */
+  private _tryFocusLeaf(leaf: Types.LeafNode, el: HTMLElement): boolean {
+    try {
+      if (leaf.focus) {
+        // Mark own focus before the callback so that any .focus() call inside
+        // the callback (on a child element) is recognized as ours and doesn't
+        // trigger a "focus-moved" cancellation.
+        this._markOwnFocus?.();
+        if (leaf.focus()) return true;
       }
+      this._markOwnFocus?.();
+      el.focus(this._focusOptions);
+      return hasFocusWithin(el);
+    } finally {
+      // Focus events fire synchronously; a mark left without one would swallow the user's
+      // next interaction.
+      this._clearOwnFocus?.();
     }
-    this._markOwnFocus?.();
-    el.focus(this._focusOptions);
-    this._resolve?.(RequestStatus.Succeeded);
   }
 
   private _delegateRemoteFocus(remoteRef: Types.RemoteFrameRef): void {
@@ -542,7 +557,8 @@ export class FoQueryRequest implements Types.Request {
       this._delegatedRequest.cancel();
     }
 
-    this._markOwnFocus?.();
+    // Focus moves asynchronously in the child; the iframe's focusin is recognized by
+    // _isRemoteCandidateFrameElement() instead of the own-focus mark.
     this._remoteFocusDelegationInProgress = true;
     if (this._previousPartialDepth < 0) {
       this._previousPartialDepth = 0;
@@ -649,18 +665,23 @@ export class FoQueryRequest implements Types.Request {
         if (!el) continue;
 
         if (this._passesAllChecks(leaf, el)) {
-          this._stopPolling();
-          this._recordChecksReady(leaf);
-          this._doFocusLeaf(leaf, el);
-          return;
+          if (this._tryFocusLeaf(leaf, el)) {
+            this._stopPolling();
+            this._recordChecksReady(leaf);
+            this._resolve?.(RequestStatus.Succeeded);
+            return;
+          }
+          if (!this._resolve) return;
         }
       }
     }, CHECK_INTERVAL);
   }
 
+  // Keyed by names so that leaves re-created by tree mutations aren't reported again.
   private _pendingCheckKeys = new Set<string>();
 
-  private _recordPendingChecks(): void {
+  /** `unfocusedLeaf` passed its checks but didn't take focus; it is pending like the others. */
+  private _recordPendingChecks(unfocusedLeaf?: Types.LeafNode): void {
     if (!this.diagnostics) return;
     const now = Date.now();
     for (const xmlEl of this.diagnostics.candidates) {
@@ -672,7 +693,7 @@ export class FoQueryRequest implements Types.Request {
       const el = leaf?.element.deref() ?? remoteRef!.iframeElement.deref();
       if (!el) continue;
       const checksPass = leaf
-        ? this._passesAllChecks(leaf, el)
+        ? leaf !== unfocusedLeaf && this._passesAllChecks(leaf, el)
         : this._passesAllRemoteChecks(remoteRef!, el as HTMLIFrameElement);
       if (!checksPass) {
         this._pendingCheckKeys.add(key);
@@ -708,4 +729,11 @@ function findRoot(node: Types.ParentNode): Types.RootNode {
     current = current.parent;
   }
   return current as Types.RootNode;
+}
+
+function hasFocusWithin(el: HTMLElement): boolean {
+  // A detached element's root node is not a Document/ShadowRoot and has no activeElement.
+  const rootNode = el.getRootNode() as Partial<DocumentOrShadowRoot>;
+  const active = rootNode.activeElement;
+  return !!active && (active === el || el.contains(active));
 }

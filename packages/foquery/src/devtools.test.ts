@@ -37,4 +37,20 @@ describe("FoQuery devtools bridge", () => {
     rootNode.dispose();
     delete (window as unknown as Record<string, unknown>).__FOQUERY_ACTIVE_REQUEST__;
   });
+
+  it("releases the active request when the root is disposed", async () => {
+    const win = window as unknown as Record<string, unknown>;
+    const other = new FoQueryRootNode(window, "Other", { devtools: "__OTHER_ROOT__" });
+    const rootNode = new FoQueryRootNode(window, "Root", { devtools: "__TEST_ROOT__" });
+    const request = rootNode.requestFocus("//Missing", { timeout: 1 });
+    await request.promise;
+    expect(win.__FOQUERY_ACTIVE_REQUEST__).toBe(request);
+
+    // Another root's disposal leaves this root's request alone.
+    other.dispose();
+    expect(win.__FOQUERY_ACTIVE_REQUEST__).toBe(request);
+
+    rootNode.dispose();
+    expect(win.__FOQUERY_ACTIVE_REQUEST__).toBeUndefined();
+  });
 });

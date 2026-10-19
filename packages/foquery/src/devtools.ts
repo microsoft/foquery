@@ -23,7 +23,13 @@ export function enableFoQueryDevtools(
 
   return () => {
     devtoolsRoots.delete(rootNode.root);
-    delete (rootNode.root.window as unknown as Record<string, unknown>)[globalName];
+    const win = rootNode.root.window as unknown as Record<string, unknown>;
+    delete win[globalName];
+    const active = win.__FOQUERY_ACTIVE_REQUEST__ as { _root?: Types.RootNode } | undefined;
+    if (active?._root === rootNode.root) {
+      // Don't keep the disposed root's request (and through it, the root's tree) reachable.
+      delete win.__FOQUERY_ACTIVE_REQUEST__;
+    }
   };
 }
 

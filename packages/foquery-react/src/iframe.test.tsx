@@ -25,7 +25,12 @@ describe("foquery-react iframe support", () => {
 
       return (
         <FoQueryParent name="message">
-          <FoQueryIFrameParent name="CardInIframe" iframeRef={iframeRef} frameId="card-frame">
+          <FoQueryIFrameParent
+            targetOrigin="*"
+            name="CardInIframe"
+            iframeRef={iframeRef}
+            frameId="card-frame"
+          >
             <iframe ref={iframeRef} />
           </FoQueryIFrameParent>
         </FoQueryParent>
@@ -59,7 +64,12 @@ describe("foquery-react iframe support", () => {
 
     function ChildFrame() {
       return (
-        <FoQueryFrameProvider window={window} rootName="FrameRoot" frameId="child-frame">
+        <FoQueryFrameProvider
+          parentOrigin="*"
+          window={window}
+          rootName="FrameRoot"
+          frameId="child-frame"
+        >
           <FoQueryParent name="Card">
             <Leaf />
           </FoQueryParent>
@@ -148,6 +158,7 @@ describe("foquery-react iframe support", () => {
 
       return (
         <FoQueryIFrameParent
+          targetOrigin="*"
           name={name}
           iframeRef={iframeRef}
           frameId={frameId}
@@ -173,6 +184,7 @@ describe("foquery-react iframe support", () => {
           <EmbeddedFrame name="LevelThreeFrame" frameId={LEVEL_THREE_FRAME_ID}>
             {(frameWindow) => (
               <FoQueryFrameProvider
+                parentOrigin="*"
                 window={frameWindow}
                 rootName="LevelThreeRoot"
                 frameId={LEVEL_THREE_FRAME_ID}
@@ -196,6 +208,7 @@ describe("foquery-react iframe support", () => {
               <EmbeddedFrame name="NestedCardInIframe" frameId={NESTED_FRAME_ID}>
                 {(frameWindow) => (
                   <FoQueryFrameProvider
+                    parentOrigin="*"
                     window={frameWindow}
                     rootName="NestedFrameRoot"
                     frameId={NESTED_FRAME_ID}
@@ -220,6 +233,7 @@ describe("foquery-react iframe support", () => {
               <EmbeddedFrame name="CardInIframe" frameId={CARD_FRAME_ID}>
                 {(frameWindow) => (
                   <FoQueryFrameProvider
+                    parentOrigin="*"
                     window={frameWindow}
                     rootName="FrameRoot"
                     frameId={CARD_FRAME_ID}
@@ -232,6 +246,7 @@ describe("foquery-react iframe support", () => {
               <EmbeddedFrame name="SecondaryCardInIframe" frameId={SECONDARY_FRAME_ID}>
                 {(frameWindow) => (
                   <FoQueryFrameProvider
+                    parentOrigin="*"
                     window={frameWindow}
                     rootName="SecondaryFrameRoot"
                     frameId={SECONDARY_FRAME_ID}
@@ -282,6 +297,7 @@ describe("foquery-react iframe support", () => {
 
       return (
         <FoQueryIFrameParent
+          targetOrigin="*"
           name={name}
           focus={focus}
           iframeRef={iframeRef}

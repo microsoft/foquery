@@ -87,6 +87,8 @@ card.appendLeaf(new FoQueryLeafNode(["DefaultFocusable"], childRoot.root), butto
 
 The child posts its current tree upward whenever it changes (synchronous bursts of changes are coalesced into one message), after focus moves inside it (so the parent ranks its candidates by fresh `lastFocused` values), and whenever the parent node asks for it. Child-originated `requestFocus()` calls are forwarded upward to the owning FoQuery app root so it can preserve single-active-request behavior within that root window and its iframe subtree while routing through nested iframe boundaries. Children never receive the parent tree.
 
+Origins are required: `targetOrigin` on the parent side and `parentOrigin` on the child side. Messages from other origins are ignored and messages are only posted to that origin. `"*"` is allowed and accepts any origin, so only use it when every document on the other side is trusted.
+
 The child only accepts messages whose `source` is `window.parent`. If the parent frame's code drives the iframe from its own JavaScript realm (for example, rendering into a same-origin iframe), pass `verifySource: false` to both `connectFoQueryChildFrame()` and the parent `FoQueryIFrameParentNode`.
 
 When a child frame requests focus, absolute paths that match the child snapshot are scoped through the source iframe:
@@ -116,6 +118,7 @@ Iframe messages use a versioned FoQuery namespace and are ignored when the names
 
 - **Progressive matching** — when full xpath doesn't match, tries simplified queries (predicates stripped, then path steps removed). Records partial matches with timestamps.
 - **Check callbacks** — register validation functions on root, parent, or leaf nodes. A candidate must pass all applicable checks (leaf's own + all ancestor parents + root) before being focused. If checks fail, the request polls at 50ms intervals until a candidate passes or the request is canceled/timed out.
+- **Focus verification** — a request succeeds only once focus actually lands on the leaf element (or inside it). A candidate that can't take focus (hidden, disabled, detached, not focusable) is treated like one failing its checks: other candidates are tried and polling retries it until the request times out. A leaf `focus()` callback that returns `true` is trusted to have moved focus.
 - **Diagnostics** — `request.diagnostics` exposes a unified `events` timeline with all progressive matches, check states, and resolution events. Also exposes `matchedElements`, `candidates`, `winner`, and `cancelReason`.
 - **Cancel reasons** — canceled requests include a reason: `superseded` (new request replaced it), `user-click` (mousedown on page), `focus-moved` (focusin on another element), or `api` (explicit `cancel()` call).
 - **lastFocused sorting** — candidates sorted by most-recently-focused before picking a winner or passing to arbiter.

@@ -5,6 +5,7 @@
 import * as Types from "./types";
 import {
   createFrameId,
+  requireOrigin,
   FOQUERY_FRAME_MESSAGE_SOURCE,
   FOQUERY_FRAME_MESSAGE_VERSION,
   FoQueryIFrameParentNode,
@@ -82,17 +83,17 @@ export function installFoQueryIFrameDevtools(): void {
 
 export function connectFoQueryChildFrameDevtools(
   rootNode: Types.FoQueryRootNode,
-  options?: FoQueryChildFrameOptions,
+  options: FoQueryChildFrameOptions,
 ): FoQueryChildFrameConnection {
+  const parentOrigin = requireOrigin(options?.parentOrigin, "parentOrigin");
   if (activeChildFrameConnections.has(rootNode)) {
     throw new Error("FoQuery child frame root is already connected");
   }
 
   installFoQueryIFrameDevtools();
 
-  const frameId = options?.frameId ?? createFrameId();
-  const parentOrigin = options?.parentOrigin ?? "*";
-  const verifySource = options?.verifySource ?? true;
+  const frameId = options.frameId ?? createFrameId();
+  const verifySource = options.verifySource ?? true;
   const win = rootNode.root.window;
   const originalRequestFocus = rootNode.requestFocus.bind(rootNode);
   const originalRootRequestFocus = rootNode.root.requestFocus;

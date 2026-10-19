@@ -36,6 +36,14 @@ describe("FoQuery iframe devtools bridge", () => {
     );
   }
 
+  it("requires an explicit parent origin", () => {
+    const rootNode = new FoQueryRootNode(window);
+    expect(() =>
+      connectFoQueryChildFrameDevtools(rootNode, {} as { parentOrigin: string }),
+    ).toThrow(/parentOrigin.*"\*"/);
+    connectFoQueryChildFrameDevtools(rootNode, { parentOrigin: "*" }).dispose();
+  });
+
   it("adds active-element metadata only to devtools tree-state messages", () => {
     const rootNode = new FoQueryRootNode(window);
     const card = new FoQueryParentNode("Card", rootNode.root);
@@ -46,7 +54,10 @@ describe("FoQuery iframe devtools bridge", () => {
 
     const postMessageSpy = vi.spyOn(window.parent, "postMessage");
     postMessageSpy.mockClear();
-    const connection = connectFoQueryChildFrameDevtools(rootNode, { frameId: "child-frame" });
+    const connection = connectFoQueryChildFrameDevtools(rootNode, {
+      parentOrigin: "*",
+      frameId: "child-frame",
+    });
     const treeStateCalls = postMessageSpy.mock.calls.filter(
       ([message]) =>
         typeof message === "object" &&
@@ -90,6 +101,7 @@ describe("FoQuery iframe devtools bridge", () => {
     const iframe = document.createElement("iframe");
     document.body.appendChild(iframe);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
     rootNode.appendParent(frame);
@@ -142,6 +154,7 @@ describe("FoQuery iframe devtools bridge", () => {
     const iframe = document.createElement("iframe");
     document.body.appendChild(iframe);
     const levelThreeFrame = new FoQueryIFrameParentNode("LevelThreeFrame", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "level-three-frame",
     });
     rootNode.appendParent(nestedCard);
@@ -176,7 +189,10 @@ describe("FoQuery iframe devtools bridge", () => {
 
     const postMessageSpy = vi.spyOn(window.parent, "postMessage");
     postMessageSpy.mockClear();
-    const connection = connectFoQueryChildFrameDevtools(rootNode, { frameId: "nested-frame" });
+    const connection = connectFoQueryChildFrameDevtools(rootNode, {
+      parentOrigin: "*",
+      frameId: "nested-frame",
+    });
     const treeStateMessage = postMessageSpy.mock.calls.find(
       ([message]) =>
         typeof message === "object" &&
@@ -203,7 +219,10 @@ describe("FoQuery iframe devtools bridge", () => {
 
     const postMessageSpy = vi.spyOn(window.parent, "postMessage");
     postMessageSpy.mockClear();
-    const connection = connectFoQueryChildFrameDevtools(rootNode, { frameId: "child-frame" });
+    const connection = connectFoQueryChildFrameDevtools(rootNode, {
+      parentOrigin: "*",
+      frameId: "child-frame",
+    });
     postMessageSpy.mockClear();
 
     button.focus();
@@ -231,7 +250,10 @@ describe("FoQuery iframe devtools bridge", () => {
     const focusSpy = vi.spyOn(button, "focus");
     const postMessageSpy = vi.spyOn(window.parent, "postMessage");
     postMessageSpy.mockClear();
-    const connection = connectFoQueryChildFrameDevtools(rootNode, { frameId: "child-frame" });
+    const connection = connectFoQueryChildFrameDevtools(rootNode, {
+      parentOrigin: "*",
+      frameId: "child-frame",
+    });
     const send = (data: Record<string, unknown>, source: MessageEventSource = window.parent) =>
       window.dispatchEvent(
         new MessageEvent("message", {
@@ -275,7 +297,10 @@ describe("FoQuery iframe devtools bridge", () => {
   it("answers request-tree-state and coalesces synchronous tree changes", async () => {
     const postMessageSpy = vi.spyOn(window.parent, "postMessage");
     const rootNode = new FoQueryRootNode(window);
-    const connection = connectFoQueryChildFrameDevtools(rootNode, { frameId: "child-frame" });
+    const connection = connectFoQueryChildFrameDevtools(rootNode, {
+      parentOrigin: "*",
+      frameId: "child-frame",
+    });
     const card = new FoQueryParentNode("Card", rootNode.root);
     const treeStates = () =>
       postMessageSpy.mock.calls

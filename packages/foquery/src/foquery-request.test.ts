@@ -1811,6 +1811,7 @@ describe("FoQueryRequest", () => {
     rootNode.appendParent(y);
 
     const el = document.createElement("button");
+    document.body.appendChild(el);
     shared.appendLeaf(new FoQueryLeafNode(["Item"], rootNode.root), el);
 
     const request = rootNode.requestFocus("//x | //y");
@@ -1818,6 +1819,7 @@ describe("FoQueryRequest", () => {
 
     expect(request.diagnostics!.candidates).toHaveLength(2);
     expect(request.status).toBe(RequestStatus.Succeeded);
+    el.remove();
   });
 
   it("parent.requestFocus works on a detached parent and resolves once it is attached", async () => {
@@ -2049,6 +2051,102 @@ describe("FoQueryRequest", () => {
       } finally {
         main.remove();
         liveButton.remove();
+      }
+    });
+  });
+
+  describe("focus verification", () => {
+    it("keeps waiting while the winner can't take focus and succeeds once it can", async () => {
+      const rootNode = new FoQueryRootNode(window);
+      const button = document.createElement("button");
+      button.disabled = true;
+      document.body.appendChild(button);
+      rootNode.appendLeaf(new FoQueryLeafNode(["Item"], rootNode.root), button);
+
+      try {
+        const request = rootNode.requestFocus("//Item");
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        expect(request.status).toBe(RequestStatus.Waiting);
+        expect(request.diagnostics!.events.map((e) => e.type)).toContain("matched-pending-checks");
+
+        button.disabled = false;
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(document.activeElement).toBe(button);
+        expect(request.diagnostics!.events.map((e) => e.type)).toEqual(
+          expect.arrayContaining(["checks-passed", "succeeded"]),
+        );
+      } finally {
+        button.remove();
+      }
+    });
+
+    it("falls back to a focusable candidate when the most recent one can't take focus", async () => {
+      const rootNode = new FoQueryRootNode(window);
+      const recent = document.createElement("div"); // not focusable
+      const older = document.createElement("button");
+      document.body.append(recent, older);
+      const recentLeaf = new FoQueryLeafNode(["Item"], rootNode.root);
+      const olderLeaf = new FoQueryLeafNode(["Item"], rootNode.root);
+      rootNode.appendLeaf(recentLeaf, recent);
+      rootNode.appendLeaf(olderLeaf, older);
+      recentLeaf.leaf.lastFocused = 2;
+      olderLeaf.leaf.lastFocused = 1;
+
+      try {
+        const request = rootNode.requestFocus("//Item");
+        expect(request.diagnostics!.winner!.foQueryLeafNode).toBe(recentLeaf.leaf);
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(document.activeElement).toBe(older);
+      } finally {
+        recent.remove();
+        older.remove();
+      }
+    });
+
+    it("times out instead of reporting success for an element that never takes focus", async () => {
+      const rootNode = new FoQueryRootNode(window);
+      const detached = document.createElement("button");
+      rootNode.appendLeaf(new FoQueryLeafNode(["Item"], rootNode.root), detached);
+
+      const request = rootNode.requestFocus("//Item", { timeout: 120 });
+      await expect(request.promise).resolves.toBe(RequestStatus.TimedOut);
+    });
+
+    it("accepts focus that lands inside the leaf element", async () => {
+      const rootNode = new FoQueryRootNode(window);
+      const container = document.createElement("div");
+      const inner = document.createElement("input");
+      container.appendChild(inner);
+      document.body.appendChild(container);
+      // Focusing the container (not focusable itself) is redirected by the app to the input.
+      container.focus = () => inner.focus();
+      rootNode.appendLeaf(new FoQueryLeafNode(["Item"], rootNode.root), container);
+
+      try {
+        const request = rootNode.requestFocus("//Item");
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(document.activeElement).toBe(inner);
+      } finally {
+        container.remove();
+      }
+    });
+
+    it("does not swallow the user's next click after a failed focus attempt", async () => {
+      const rootNode = new FoQueryRootNode(window);
+      const div = document.createElement("div"); // not focusable, so no focusin consumes the mark
+      document.body.appendChild(div);
+      rootNode.appendLeaf(new FoQueryLeafNode(["Item"], rootNode.root), div);
+
+      try {
+        const request = rootNode.requestFocus("//Item");
+        expect(request.status).toBe(RequestStatus.Waiting);
+
+        document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+
+        await expect(request.promise).resolves.toBe(RequestStatus.Canceled);
+        expect(request.diagnostics!.cancelReason).toBe("user-click");
+      } finally {
+        div.remove();
       }
     });
   });

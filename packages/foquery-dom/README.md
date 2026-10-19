@@ -87,3 +87,5 @@ Inside an iframe:
 const childRoot = new FoQueryDOMRoot(document.body, "FrameRoot");
 connectFoQueryDOMChildFrame(childRoot, { parentOrigin: "https://app.example" });
 ```
+
+`targetOrigin` and `parentOrigin` are required. Messages from other origins are ignored. `"*"` is allowed and accepts any origin, so only use it when every document on the other side is trusted.
