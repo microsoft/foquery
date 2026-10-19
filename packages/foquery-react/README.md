@@ -35,7 +35,7 @@ Declares a parent node in the FoQuery tree. Nesting `FoQueryParent` components b
 Props:
 
 - `name` — parent node name (becomes the XML element tag)
-- `focus` — optional string (relative XPath). When this parent is matched by a focus request, the XPath is evaluated to find focusable leaves underneath.
+- `focus` — optional string (relative XPath). When this parent is matched by a focus request, the XPath is evaluated to find focusable leaves underneath. Changing it re-evaluates pending focus requests.
 - `arbiter` — optional function to resolve multiple candidates under this parent's focus query
 
 ### useFoQuery

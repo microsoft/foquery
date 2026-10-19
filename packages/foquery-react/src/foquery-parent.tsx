@@ -43,9 +43,8 @@ export function FoQueryParent({ name, focus, arbiter, children }: FoQueryParentP
     if (!coreNode) return;
 
     coreNode.rename(name);
-    coreNode.node.focus = focus;
-    coreNode.node.arbiter = arbiter;
-  }, [coreNode, name, focus, arbiter]);
+    updateMatchingOptions(coreNode.node, focus, arbiter, parentContext);
+  }, [coreNode, name, focus, arbiter, parentContext]);
 
   const contextProps = useMemo<FoQueryContextProps | undefined>(() => {
     if (!coreNode || !parentContext) return undefined;
@@ -63,4 +62,20 @@ export function FoQueryParent({ name, focus, arbiter, children }: FoQueryParentP
   }, [coreNode, parentContext]);
 
   return <FoQueryContext.Provider value={contextProps}>{children}</FoQueryContext.Provider>;
+}
+
+/**
+ * @internal Pending requests re-match on tree notifications, so a changed focus xpath notifies.
+ * Arbiters are often inline functions; they are picked up by the next match.
+ */
+export function updateMatchingOptions(
+  node: Types.ParentNode,
+  focus: string | undefined,
+  arbiter: ((candidates: Types.XmlElement[]) => Types.XmlElement) | undefined,
+  context: FoQueryContextProps | undefined,
+): void {
+  node.arbiter = arbiter;
+  if (node.focus === focus) return;
+  node.focus = focus;
+  context?.notify(node);
 }

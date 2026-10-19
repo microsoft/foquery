@@ -53,4 +53,16 @@ describe("FoQuery devtools bridge", () => {
     rootNode.dispose();
     expect(win.__FOQUERY_ACTIVE_REQUEST__).toBeUndefined();
   });
+
+  it("keeps the global of a root that took over the name when an older root is disposed", () => {
+    const win = window as unknown as Record<string, unknown>;
+    const older = new FoQueryRootNode(window, "Root", { devtools: "__SHARED_ROOT__" });
+    const newer = new FoQueryRootNode(window, "Root", { devtools: "__SHARED_ROOT__" });
+
+    older.dispose();
+    expect(win.__SHARED_ROOT__).toBe(newer);
+
+    newer.dispose();
+    expect(win.__SHARED_ROOT__).toBeUndefined();
+  });
 });

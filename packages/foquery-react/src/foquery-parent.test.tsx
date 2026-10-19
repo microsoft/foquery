@@ -9,6 +9,8 @@ import { flushSync } from "react-dom";
 import { FoQueryProvider } from "./foquery-provider";
 import { FoQueryParent } from "./foquery-parent";
 import { FoQueryContext, FoQueryContextProps } from "./foquery-context";
+import { useFoQuery } from "./use-foquery";
+import { RequestStatus } from "foquery";
 
 describe("FoQueryParent", () => {
   it("registers itself as a child of the root node", () => {
@@ -335,5 +337,52 @@ describe("FoQueryParent", () => {
 
     root.unmount();
     container.remove();
+  });
+
+  it("re-matches pending requests when the focus prop changes", async () => {
+    let rootContext: FoQueryContextProps | undefined;
+
+    function Leaf() {
+      const ref = useFoQuery<HTMLButtonElement>(["Second"]);
+      return <button ref={ref}>second</button>;
+    }
+
+    function App({ focus }: { focus: string }) {
+      rootContext = React.useContext(FoQueryContext);
+      return (
+        <FoQueryParent name="main" focus={focus}>
+          <Leaf />
+        </FoQueryParent>
+      );
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const render = (focus: string) =>
+      flushSync(() => {
+        root.render(
+          <FoQueryProvider window={window}>
+            <App focus={focus} />
+          </FoQueryProvider>,
+        );
+      });
+
+    render("./First");
+    const request = rootContext!.requestFocus("//main", { timeout: 1000 });
+
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(request.status).toBe(RequestStatus.Waiting);
+
+      render("./Second");
+
+      await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+      expect(document.activeElement?.textContent).toBe("second");
+    } finally {
+      request.cancel();
+      root.unmount();
+      container.remove();
+    }
   });
 });

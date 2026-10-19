@@ -193,6 +193,7 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
   public dispose(): void {
     this._disposed = true;
     this._disconnect();
+    this._childRequests.clear();
   }
 
   private _connect(): void {
@@ -215,7 +216,6 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
     this._frameRoot.window.removeEventListener("message", this._onMessage);
     this._pendingRequests.forEach((request) => request.cancel());
     this._pendingRequests.clear();
-    this._childRequests.clear();
     this.node.iframeDelegateFocus = undefined;
 
     // Without a delegate, stale remote elements would match but could never be focused.
@@ -266,9 +266,11 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
     if (message.frameId !== this.frameId) return;
 
     if (message.type === "child-ready") {
-      // A (re)loaded child document never answers requests sent to its predecessor.
+      // A (re)loaded child document never answers requests sent to its predecessor, and
+      // results of its predecessor's requests must not reach it.
       this._pendingRequests.forEach((request) => request.complete(RequestStatus.Canceled));
       this._pendingRequests.clear();
+      this._childRequests.clear();
     } else if (message.type === "tree-state") {
       this._importSnapshot(message.snapshot);
     } else if (message.type === "focus-result") {
@@ -289,6 +291,7 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
     // Requests delegated under the old id will never be answered.
     this._pendingRequests.forEach((request) => request.complete(RequestStatus.Canceled));
     this._pendingRequests.clear();
+    this._childRequests.clear();
     this._removeRemoteSnapshot();
     this._frameId = frameId;
     this._frameRoot.notify(this.node);
@@ -409,9 +412,9 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
       new FoQueryRequest(coordinatedXPath, this._frameRoot, message.options);
     this._childRequests.set(message.requestId, coordinatedRequest);
     coordinatedRequest.promise.then((status) => {
-      if (this._childRequests.get(message.requestId) === coordinatedRequest) {
-        this._childRequests.delete(message.requestId);
-      }
+      // Untracked: the child canceled it, or the document that asked is gone.
+      if (this._childRequests.get(message.requestId) !== coordinatedRequest) return;
+      this._childRequests.delete(message.requestId);
       this._postToChild({
         source: FOQUERY_FRAME_MESSAGE_SOURCE,
         version: FOQUERY_FRAME_MESSAGE_VERSION,
@@ -461,6 +464,8 @@ export function connectChildFrame(
   const frameId = options.frameId ?? createFrameId();
   const verifySource = options.verifySource ?? true;
   const win = rootNode.root.window;
+  // Opened top-level (not embedded): nobody would answer, so requests stay local.
+  const hasParent = win.parent !== win;
   const originalRequestFocus = rootNode.requestFocus.bind(rootNode);
   const originalRootRequestFocus = rootNode.root.requestFocus;
   const pendingRequests = new Map<string, FoQueryFrameRequest>();
@@ -472,8 +477,9 @@ export function connectChildFrame(
   let disposed = false;
 
   const postToParent = (message: FoQueryFrameMessage) => {
-    if (disposed) return;
-    win.parent.postMessage(message, parentOrigin);
+    if (disposed || !hasParent) return;
+    // A removed iframe's window has no parent anymore.
+    win.parent?.postMessage(message, parentOrigin);
   };
 
   const postTreeState = () => {
@@ -486,15 +492,14 @@ export function connectChildFrame(
     });
   };
 
-  const requestFocus = (xpath: string, requestOptions?: Types.RequestFocusOptions) => {
+  const requestFocus = (
+    xpath: string,
+    requestOptions?: Types.RequestFocusOptions,
+  ): Types.Request => {
+    if (!hasParent) return originalRequestFocus(xpath, requestOptions);
+
     const request: FoQueryFrameRequest = new FoQueryFrameRequest(xpath, () => {
-      postToParent({
-        source: FOQUERY_FRAME_MESSAGE_SOURCE,
-        version: FOQUERY_FRAME_MESSAGE_VERSION,
-        type: "cancel-focus",
-        frameId,
-        requestId: request.requestId,
-      });
+      postCancel(request.requestId);
     });
     pendingRequests.set(request.requestId, request);
     postToParent({
@@ -506,10 +511,29 @@ export function connectChildFrame(
       xpath,
       options: serializeRequestFocusOptions(requestOptions),
     });
+    // The parent may never answer (no FoQuery parent node, or not connected yet).
+    const timeoutId = requestOptions?.timeout
+      ? setTimeout(() => {
+          if (request.complete(RequestStatus.TimedOut)) {
+            postCancel(request.requestId);
+          }
+        }, requestOptions.timeout)
+      : undefined;
     request.promise.finally(() => {
+      clearTimeout(timeoutId);
       pendingRequests.delete(request.requestId);
     });
     return request;
+  };
+
+  const postCancel = (requestId: string) => {
+    postToParent({
+      source: FOQUERY_FRAME_MESSAGE_SOURCE,
+      version: FOQUERY_FRAME_MESSAGE_VERSION,
+      type: "cancel-focus",
+      frameId,
+      requestId,
+    });
   };
 
   const onMessage = (event: MessageEvent) => {
@@ -613,6 +637,25 @@ export function connectChildFrame(
     requestFocus,
     dispose: () => {
       if (disposed) return;
+      // Tell the parent this root has nothing to focus anymore (its snapshot would otherwise
+      // keep matching), then answer the requests it is waiting for.
+      postToParent({
+        source: FOQUERY_FRAME_MESSAGE_SOURCE,
+        version: FOQUERY_FRAME_MESSAGE_VERSION,
+        type: "tree-state",
+        frameId,
+        snapshot: { type: "parent", name: rootNode.root.name, children: [] },
+      });
+      delegatedRequests.forEach((_request, requestId) => {
+        postToParent({
+          source: FOQUERY_FRAME_MESSAGE_SOURCE,
+          version: FOQUERY_FRAME_MESSAGE_VERSION,
+          type: "focus-result",
+          frameId,
+          requestId,
+          status: RequestStatus.Canceled,
+        });
+      });
       disposed = true;
       win.removeEventListener("message", onMessage);
       win.document.removeEventListener("focusin", scheduleFocusTreeState, true);
@@ -690,6 +733,23 @@ function parseFoQueryFrameMessage(data: unknown): FoQueryFrameMessage | undefine
   if (message.version !== FOQUERY_FRAME_MESSAGE_VERSION) return undefined;
   if (typeof message.type !== "string") return undefined;
   if (typeof message.frameId !== "string") return undefined;
+  const fields = message as Record<string, unknown>;
+  switch (message.type) {
+    case "request-focus":
+    case "delegate-focus":
+      if (typeof fields.requestId !== "string" || typeof fields.xpath !== "string") {
+        return undefined;
+      }
+      break;
+    case "focus-result":
+      if (typeof fields.requestId !== "string" || typeof fields.status !== "number") {
+        return undefined;
+      }
+      break;
+    case "cancel-focus":
+      if (typeof fields.requestId !== "string") return undefined;
+      break;
+  }
   return message as FoQueryFrameMessage;
 }
 
@@ -740,9 +800,12 @@ function randomIdPart(): string {
   return Math.random().toString(36).slice(2);
 }
 
+// Every document starts its own counter; the random part keeps ids of a reloaded document apart.
+const requestIdPrefix = `foquery-request-${randomIdPart()}`;
+
 function createRequestId(): string {
   requestIdCounter += 1;
-  return `foquery-request-${requestIdCounter}`;
+  return `${requestIdPrefix}-${requestIdCounter}`;
 }
 
 function getNodeXPath(node: Types.ParentNode): string {

@@ -12,6 +12,7 @@ import {
   type FoQueryChildFrameConnection,
 } from "foquery/iframe";
 import { FoQueryContext, FoQueryContextProps } from "./foquery-context";
+import { updateMatchingOptions } from "./foquery-parent";
 
 export interface FoQueryIFrameParentProps {
   name: string;
@@ -67,9 +68,8 @@ export function FoQueryIFrameParent({
     const coreNode = coreNodeRef.current;
     if (!coreNode) return;
     coreNode.rename(name);
-    coreNode.node.focus = focus;
-    coreNode.node.arbiter = arbiter;
-  }, [arbiter, focus, name]);
+    updateMatchingOptions(coreNode.node, focus, arbiter, parentContext);
+  }, [arbiter, focus, name, parentContext]);
 
   return <>{children}</>;
 }

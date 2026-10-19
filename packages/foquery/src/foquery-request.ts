@@ -101,9 +101,8 @@ export class FoQueryRequest implements Types.Request {
   // target is retried once its frame reports a new tree.
   private _exhaustedRemotes = new WeakSet<Types.RemoteFrameRef>();
   private _delegatedRemote:
-    | Pick<Types.RemoteFrameRef, "iframeParentNode" | "frameId" | "childXPath">
+    | Pick<Types.RemoteFrameRef, "iframeParentNode" | "iframeElement" | "frameId" | "childXPath">
     | undefined;
-  private _remoteFocusDelegationInProgress = false;
   private _delegatedFocusSupersedeRequested = false;
   private _delegatedFocusHandoffTimeoutId: ReturnType<typeof setTimeout> | undefined;
   private _started = false;
@@ -195,7 +194,7 @@ export class FoQueryRequest implements Types.Request {
       if (target?.closest?.("[data-foquery-ignore]")) {
         return;
       }
-      if (e.type === "focusin" && this._isRemoteCandidateFrameElement(e.target)) {
+      if (e.type === "focusin" && this._isDelegatedFrameElement(e.target)) {
         return;
       }
       this._resolve?.(RequestStatus.Canceled, e.type === "focusin" ? "focus-moved" : "user-click");
@@ -228,7 +227,6 @@ export class FoQueryRequest implements Types.Request {
     this._cancelOnInteraction = undefined;
     this._markOwnFocus = undefined;
     this._clearOwnFocus = undefined;
-    this._remoteFocusDelegationInProgress = false;
     this._delegatedFocusSupersedeRequested = false;
     this._delegatedRequest?.cancel();
     this._delegatedRequest = undefined;
@@ -562,8 +560,7 @@ export class FoQueryRequest implements Types.Request {
     }
 
     // Focus moves asynchronously in the child; the iframe's focusin is recognized by
-    // _isRemoteCandidateFrameElement() instead of the own-focus mark.
-    this._remoteFocusDelegationInProgress = true;
+    // _isDelegatedFrameElement() instead of the own-focus mark.
     if (this._previousPartialDepth < 0) {
       this._previousPartialDepth = 0;
     }
@@ -571,6 +568,7 @@ export class FoQueryRequest implements Types.Request {
     this._delegatedRequest = request;
     this._delegatedRemote = {
       iframeParentNode: remoteRef.iframeParentNode,
+      iframeElement: remoteRef.iframeElement,
       frameId: remoteRef.frameId,
       childXPath: remoteRef.childXPath,
     };
@@ -581,7 +579,6 @@ export class FoQueryRequest implements Types.Request {
       }
       this._delegatedRequest = undefined;
       this._delegatedRemote = undefined;
-      this._remoteFocusDelegationInProgress = false;
       if (this._delegatedFocusHandoffTimeoutId !== undefined) {
         clearTimeout(this._delegatedFocusHandoffTimeoutId);
         this._delegatedFocusHandoffTimeoutId = undefined;
@@ -625,17 +622,10 @@ export class FoQueryRequest implements Types.Request {
     }, timeoutMs);
   }
 
-  private _isRemoteCandidateFrameElement(target: EventTarget | null): boolean {
-    if (!this._remoteFocusDelegationInProgress || !this.diagnostics) return false;
-
-    for (const xmlElement of this.diagnostics.candidates) {
-      const iframeElement = xmlElement.foQueryRemoteFrameRef?.iframeElement.deref();
-      if (iframeElement && target === iframeElement) {
-        return true;
-      }
-    }
-
-    return false;
+  /** Focus entering another iframe (even a candidate's) is the user's, and cancels. */
+  private _isDelegatedFrameElement(target: EventTarget | null): boolean {
+    const iframeElement = this._delegatedRemote?.iframeElement.deref();
+    return !!iframeElement && target === iframeElement;
   }
 
   private _startPolling(): void {

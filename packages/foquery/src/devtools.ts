@@ -24,7 +24,8 @@ export function enableFoQueryDevtools(
   return () => {
     devtoolsRoots.delete(rootNode.root);
     const win = rootNode.root.window as unknown as Record<string, unknown>;
-    delete win[globalName];
+    // Another root may have been enabled under the same name since.
+    if (win[globalName] === rootNode) delete win[globalName];
     const active = win.__FOQUERY_ACTIVE_REQUEST__ as { _root?: Types.RootNode } | undefined;
     if (active?._root === rootNode.root) {
       // Don't keep the disposed root's request (and through it, the root's tree) reachable.
