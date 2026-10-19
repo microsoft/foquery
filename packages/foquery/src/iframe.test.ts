@@ -1909,6 +1909,81 @@ describe("FoQuery iframe support", () => {
   });
 
   describe("corner cases", () => {
+    function setUpDelegation() {
+      const iframe = document.createElement("iframe");
+      document.body.appendChild(iframe);
+      const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
+      const rootNode = new FoQueryRootNode(window);
+      const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+        targetOrigin: "*",
+        frameId: "card-frame",
+      });
+      rootNode.appendParent(frame);
+      dispatchFrameMessage(iframe, createTreeState("card-frame"));
+      postMessageSpy.mockClear();
+      const delegations = () =>
+        postMessageSpy.mock.calls
+          .map(([data]) => data as { type: string; requestId: string })
+          .filter((data) => data.type === "delegate-focus");
+      const answer = (requestId: string, status: number, cancelReason?: string) =>
+        dispatchFrameMessage(iframe, {
+          source: FOQUERY_FRAME_MESSAGE_SOURCE,
+          version: FOQUERY_FRAME_MESSAGE_VERSION,
+          type: "focus-result",
+          frameId: "card-frame",
+          requestId,
+          status,
+          ...(cancelReason ? { cancelReason } : {}),
+        });
+      const requests: { cancel(): void }[] = [];
+      const requestFocus = (xpath: string) => {
+        const request = rootNode.requestFocus(xpath);
+        requests.push(request);
+        return request;
+      };
+      const dispose = () => {
+        requests.forEach((request) => request.cancel());
+        frame.remove();
+        iframe.remove();
+      };
+      return { requestFocus, delegations, answer, dispose };
+    }
+
+    it("does not re-delegate to a frame target that has no focus candidates", async () => {
+      const { requestFocus, delegations, answer, dispose } = setUpDelegation();
+      try {
+        // A remote parent: only the child knows whether it has a focus xpath.
+        const request = requestFocus("//CardInIframe//Card");
+        expect(delegations()).toHaveLength(1);
+
+        for (let i = 0; i < 5 && request.status === RequestStatus.Waiting; i++) {
+          const all = delegations();
+          const last = all[all.length - 1];
+          answer(last.requestId, RequestStatus.NoCandidates);
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        expect(delegations()).toHaveLength(1);
+        await expect(request.promise).resolves.toBe(RequestStatus.NoCandidates);
+      } finally {
+        dispose();
+      }
+    });
+
+    it("cancels when the user interacts inside the iframe instead of re-delegating", async () => {
+      const { requestFocus, delegations, answer, dispose } = setUpDelegation();
+      try {
+        const request = requestFocus("//CardInIframe//Card/DefaultFocusable");
+        answer(delegations()[0].requestId, RequestStatus.Canceled, "user-click");
+
+        await expect(request.promise).resolves.toBe(RequestStatus.Canceled);
+        expect(request.diagnostics!.cancelReason).toBe("user-click");
+        expect(delegations()).toHaveLength(1);
+      } finally {
+        dispose();
+      }
+    });
+
     it("requires explicit origins", () => {
       const rootNode = new FoQueryRootNode(window);
       const iframe = document.createElement("iframe");
@@ -2021,6 +2096,41 @@ describe("FoQuery iframe support", () => {
       } finally {
         frame.remove();
         iframe.remove();
+      }
+    });
+
+    it("reports why a delegated request was canceled in the child", async () => {
+      const rootNode = new FoQueryRootNode(window);
+      const postMessageSpy = vi.spyOn(window.parent, "postMessage");
+      postMessageSpy.mockClear();
+      const connection = connectFoQueryChildFrame(rootNode, {
+        parentOrigin: "*",
+        frameId: "child-frame",
+      });
+
+      try {
+        dispatchFromParent(
+          frameMessage({
+            type: "delegate-focus",
+            frameId: "child-frame",
+            requestId: "clicked-request",
+            xpath: "//Missing",
+          }),
+        );
+        document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(postMessageSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            type: "focus-result",
+            requestId: "clicked-request",
+            status: RequestStatus.Canceled,
+            cancelReason: "user-click",
+          }),
+          "*",
+        );
+      } finally {
+        connection.dispose();
       }
     });
 

@@ -64,6 +64,8 @@ export type FoQueryFrameMessage =
       frameId: string;
       requestId: string;
       status: Types.RequestStatus;
+      /** Set when `status` is Canceled. */
+      cancelReason?: Types.CancelReason;
     }
   | {
       source: typeof FOQUERY_FRAME_MESSAGE_SOURCE;
@@ -270,7 +272,9 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
     } else if (message.type === "tree-state") {
       this._importSnapshot(message.snapshot);
     } else if (message.type === "focus-result") {
-      this._pendingRequests.get(message.requestId)?.complete(message.status);
+      this._pendingRequests
+        .get(message.requestId)
+        ?.complete(message.status, parseCancelReason(message.cancelReason));
       this._pendingRequests.delete(message.requestId);
     } else if (message.type === "request-focus") {
       this._handleChildRequestFocus(message);
@@ -415,6 +419,7 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
         frameId: this.frameId,
         requestId: message.requestId,
         status,
+        cancelReason: coordinatedRequest.diagnostics?.cancelReason,
       });
     });
   }
@@ -427,14 +432,31 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
   }
 }
 
+/** @internal Extension points used by the devtools build of the child connection. */
+export interface FoQueryChildFrameHooks {
+  serializeTree?: (xmlElement: Types.XmlElement) => SerializedFoQueryNode;
+  /** Receives verified messages for this frame whose type the protocol doesn't handle. */
+  onUnknownMessage?: (message: { type: string; frameId: string } & Record<string, unknown>) => void;
+}
+
 export function connectFoQueryChildFrame(
   rootNode: Types.FoQueryRootNode,
   options: FoQueryChildFrameOptions,
+): FoQueryChildFrameConnection {
+  return connectChildFrame(rootNode, options);
+}
+
+/** @internal */
+export function connectChildFrame(
+  rootNode: Types.FoQueryRootNode,
+  options: FoQueryChildFrameOptions,
+  hooks?: FoQueryChildFrameHooks,
 ): FoQueryChildFrameConnection {
   const parentOrigin = requireOrigin(options?.parentOrigin, "parentOrigin");
   if (activeChildFrameConnections.has(rootNode)) {
     throw new Error("FoQuery child frame root is already connected");
   }
+  const serializeTree = hooks?.serializeTree ?? serializeFoQueryTree;
 
   const frameId = options.frameId ?? createFrameId();
   const verifySource = options.verifySource ?? true;
@@ -450,6 +472,7 @@ export function connectFoQueryChildFrame(
   let disposed = false;
 
   const postToParent = (message: FoQueryFrameMessage) => {
+    if (disposed) return;
     win.parent.postMessage(message, parentOrigin);
   };
 
@@ -459,7 +482,7 @@ export function connectFoQueryChildFrame(
       version: FOQUERY_FRAME_MESSAGE_VERSION,
       type: "tree-state",
       frameId,
-      snapshot: serializeFoQueryTree(rootNode.root.xmlElement),
+      snapshot: serializeTree(rootNode.root.xmlElement),
     });
   };
 
@@ -509,7 +532,6 @@ export function connectFoQueryChildFrame(
       delegatedRequests.set(message.requestId, localRequest);
       localRequest.promise.then((status) => {
         delegatedRequests.delete(message.requestId);
-        if (disposed) return;
         postToParent({
           source: FOQUERY_FRAME_MESSAGE_SOURCE,
           version: FOQUERY_FRAME_MESSAGE_VERSION,
@@ -517,15 +539,26 @@ export function connectFoQueryChildFrame(
           frameId,
           requestId: message.requestId,
           status,
+          cancelReason: localRequest.diagnostics?.cancelReason,
         });
       });
     } else if (message.type === "child-ready") {
       postTreeState();
     } else if (message.type === "focus-result") {
-      pendingRequests.get(message.requestId)?.complete(message.status);
+      pendingRequests
+        .get(message.requestId)
+        ?.complete(message.status, parseCancelReason(message.cancelReason));
       pendingRequests.delete(message.requestId);
     } else if (message.type === "cancel-focus") {
       delegatedRequests.get(message.requestId)?.cancel();
+    } else if (
+      message.type !== "tree-state" &&
+      message.type !== "request-focus" &&
+      hooks?.onUnknownMessage
+    ) {
+      hooks.onUnknownMessage(
+        message as unknown as { type: string; frameId: string } & Record<string, unknown>,
+      );
     }
   };
 
@@ -535,7 +568,7 @@ export function connectFoQueryChildFrame(
     treeStateScheduled = true;
     queueMicrotask(() => {
       treeStateScheduled = false;
-      if (!disposed) postTreeState();
+      postTreeState();
     });
   };
 
@@ -545,7 +578,7 @@ export function connectFoQueryChildFrame(
     if (focusTreeStateTimeout !== undefined) return;
     focusTreeStateTimeout = setTimeout(() => {
       focusTreeStateTimeout = undefined;
-      if (!disposed) postTreeState();
+      postTreeState();
     }, 0);
   };
 
@@ -660,6 +693,20 @@ function parseFoQueryFrameMessage(data: unknown): FoQueryFrameMessage | undefine
   return message as FoQueryFrameMessage;
 }
 
+const CANCEL_REASONS: ReadonlySet<string> = new Set<Types.CancelReason>([
+  "superseded",
+  "user-click",
+  "focus-moved",
+  "api",
+]);
+
+/** @internal */
+export function parseCancelReason(reason: unknown): Types.CancelReason | undefined {
+  return typeof reason === "string" && CANCEL_REASONS.has(reason)
+    ? (reason as Types.CancelReason)
+    : undefined;
+}
+
 function getSerializedChildren(node: SerializedFoQueryNode): SerializedFoQueryNode[] {
   if (node.children === undefined) return [];
   if (!Array.isArray(node.children)) throw new TypeError("Invalid FoQuery snapshot children");
@@ -744,13 +791,14 @@ function hasDescendantWithTagName(element: Element, tagName: string): boolean {
   return false;
 }
 
-class FoQueryFrameRequest implements Types.Request {
+class FoQueryFrameRequest implements Types.DelegatedRequest {
   private _resolve: ((status: Types.RequestStatus) => void) | undefined;
 
   public readonly requestId = createRequestId();
   public readonly promise: Promise<Types.RequestStatus>;
   public readonly diagnostics = undefined;
   public status: Types.RequestStatus = RequestStatus.Waiting;
+  public cancelReason: Types.CancelReason | undefined;
 
   constructor(
     public readonly xpath: string,
@@ -761,9 +809,10 @@ class FoQueryFrameRequest implements Types.Request {
     });
   }
 
-  public complete(status: Types.RequestStatus): boolean {
+  public complete(status: Types.RequestStatus, cancelReason?: Types.CancelReason): boolean {
     if (!this._resolve) return false;
     this.status = status;
+    if (status === RequestStatus.Canceled) this.cancelReason = cancelReason;
     this._resolve(status);
     this._resolve = undefined;
     return true;

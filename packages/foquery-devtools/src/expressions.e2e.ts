@@ -76,6 +76,35 @@ test.describe("devtools expressions", () => {
     expect(query).toBe(target);
   });
 
+  test("only replays focusin for the winner of a request that succeeded", () => {
+    const dispatched: string[] = [];
+    const leafElement = (name: string) => ({
+      foQueryLeafNode: {
+        names: [name],
+        element: { deref: () => ({ dispatchEvent: () => dispatched.push(name) }) },
+      },
+    });
+    const run = (status: number) => {
+      const winner = leafElement(`status-${status}`);
+      const win: Record<string, unknown> = {
+        foquery: { root: {} },
+        __FOQUERY_ACTIVE_REQUEST__: {
+          status,
+          diagnostics: { matchedElements: [winner], candidates: [winner], winner, events: [] },
+        },
+      };
+      new Function("window", "FocusEvent", `return ${activeRequestExpression("foquery")}`)(
+        win,
+        class {},
+      );
+    };
+
+    // Waiting (1), canceled (3), timed out (4) and no candidates (5) never moved focus.
+    [1, 3, 4, 5, 2].forEach(run);
+
+    expect(dispatched).toEqual(["status-2"]);
+  });
+
   test("focuses relative to the root when the root itself is the selected context", () => {
     const root = { name: "Root", children: [], leafs: [], xmlElement: { children: [] } };
     const requested: string[] = [];

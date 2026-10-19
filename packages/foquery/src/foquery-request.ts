@@ -96,7 +96,10 @@ export class FoQueryRequest implements Types.Request {
   private _pollTimerId: ReturnType<typeof setInterval> | undefined;
   private _focusOptions: FocusOptions | undefined;
   private _requestFocusOptions: Types.RequestFocusOptions | undefined;
-  private _delegatedRequest: Types.Request | undefined;
+  private _delegatedRequest: Types.DelegatedRequest | undefined;
+  // Remote targets whose frame found nothing to focus. Snapshot imports create new refs, so a
+  // target is retried once its frame reports a new tree.
+  private _exhaustedRemotes = new WeakSet<Types.RemoteFrameRef>();
   private _delegatedRemote:
     | Pick<Types.RemoteFrameRef, "iframeParentNode" | "frameId" | "childXPath">
     | undefined;
@@ -410,6 +413,7 @@ export class FoQueryRequest implements Types.Request {
         candidates.push(xmlElement);
       } else if (xmlElement.foQueryRemoteFrameRef) {
         if (!xmlElement.foQueryRemoteFrameRef.iframeElement.deref()) continue;
+        if (this._exhaustedRemotes.has(xmlElement.foQueryRemoteFrameRef)) continue;
         this._effectiveLastFocused.set(
           xmlElement,
           xmlElement.foQueryRemoteFrameRef.lastFocused ?? fallbackParent?.lastFocused ?? 0,
@@ -587,7 +591,16 @@ export class FoQueryRequest implements Types.Request {
           this._resolve(status);
         } else if (this._delegatedFocusSupersedeRequested) {
           this._resolve(RequestStatus.Canceled, "superseded");
+        } else if (
+          status === RequestStatus.Canceled &&
+          (request.cancelReason === "user-click" || request.cancelReason === "focus-moved")
+        ) {
+          // The user acted inside the frame; re-delegating would take focus back from them.
+          this._resolve(status, request.cancelReason);
         } else {
+          if (status === RequestStatus.NoCandidates) {
+            this._exhaustedRemotes.add(remoteRef);
+          }
           this._matchPath();
         }
       }
@@ -636,14 +649,17 @@ export class FoQueryRequest implements Types.Request {
         return;
       }
 
-      // Poll all current candidates
-      for (const xmlEl of this.diagnostics.candidates) {
+      // Poll all current candidates, the winner (the arbiter's choice) first.
+      const { winner, candidates } = this.diagnostics;
+      const ordered = winner ? [winner, ...candidates.filter((c) => c !== winner)] : candidates;
+      for (const xmlEl of ordered) {
         const remoteRef = xmlEl.foQueryRemoteFrameRef;
         if (remoteRef) {
           const iframeElement = remoteRef.iframeElement.deref();
           if (!iframeElement) continue;
           if (this._passesAllRemoteChecks(remoteRef, iframeElement)) {
             this._stopPolling();
+            this.diagnostics.winner = xmlEl;
             this._recordChecksReady({
               names: [xmlEl.tagName],
               xmlElements: new Map(),
@@ -667,6 +683,7 @@ export class FoQueryRequest implements Types.Request {
         if (this._passesAllChecks(leaf, el)) {
           if (this._tryFocusLeaf(leaf, el)) {
             this._stopPolling();
+            this.diagnostics.winner = xmlEl;
             this._recordChecksReady(leaf);
             this._resolve?.(RequestStatus.Succeeded);
             return;

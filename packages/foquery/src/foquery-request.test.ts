@@ -2097,9 +2097,38 @@ describe("FoQueryRequest", () => {
         expect(request.diagnostics!.winner!.foQueryLeafNode).toBe(recentLeaf.leaf);
         await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
         expect(document.activeElement).toBe(older);
+        expect(request.diagnostics!.winner!.foQueryLeafNode).toBe(olderLeaf.leaf);
       } finally {
         recent.remove();
         older.remove();
+      }
+    });
+
+    it("prefers the arbiter's choice when several candidates become ready together", async () => {
+      const rootNode = new FoQueryRootNode(window, "Root", {
+        arbiter: (candidates) => candidates[candidates.length - 1],
+      });
+      const recent = document.createElement("button");
+      const chosen = document.createElement("button");
+      document.body.append(recent, chosen);
+      const recentLeaf = new FoQueryLeafNode(["Item"], rootNode.root);
+      const chosenLeaf = new FoQueryLeafNode(["Item"], rootNode.root);
+      rootNode.appendLeaf(recentLeaf, recent);
+      rootNode.appendLeaf(chosenLeaf, chosen);
+      recentLeaf.leaf.lastFocused = 2;
+      chosenLeaf.leaf.lastFocused = 1;
+      let ready = false;
+      rootNode.registerCheck(() => ready);
+
+      try {
+        const request = rootNode.requestFocus("//Item");
+        expect(request.diagnostics!.winner!.foQueryLeafNode).toBe(chosenLeaf.leaf);
+        ready = true;
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(document.activeElement).toBe(chosen);
+      } finally {
+        recent.remove();
+        chosen.remove();
       }
     });
 

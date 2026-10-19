@@ -4,19 +4,15 @@
  */
 import * as Types from "./types";
 import {
-  createFrameId,
-  requireOrigin,
+  connectChildFrame,
   FOQUERY_FRAME_MESSAGE_SOURCE,
   FOQUERY_FRAME_MESSAGE_VERSION,
   FoQueryIFrameParentNode,
   type FoQueryChildFrameConnection,
   type FoQueryChildFrameOptions,
   type FoQueryFrameMessage,
-  type SerializedRequestFocusOptions,
   type SerializedFoQueryNode,
 } from "./iframe";
-import { FoQueryRequest } from "./foquery-request";
-import { RequestStatus } from "./consts";
 
 export const FOQUERY_IFRAME_DEVTOOLS_METADATA_KEY = "__FOQUERY_IFRAME_DEVTOOLS_METADATA__";
 
@@ -54,11 +50,6 @@ interface DevtoolsXmlElement extends Types.XmlElement {
 }
 
 let prototypePatched = false;
-let requestIdCounter = 0;
-const activeChildFrameConnections = new WeakMap<
-  Types.FoQueryRootNode,
-  FoQueryChildFrameConnection
->();
 
 export function installFoQueryIFrameDevtools(): void {
   if (prototypePatched) return;
@@ -85,199 +76,21 @@ export function connectFoQueryChildFrameDevtools(
   rootNode: Types.FoQueryRootNode,
   options: FoQueryChildFrameOptions,
 ): FoQueryChildFrameConnection {
-  const parentOrigin = requireOrigin(options?.parentOrigin, "parentOrigin");
-  if (activeChildFrameConnections.has(rootNode)) {
-    throw new Error("FoQuery child frame root is already connected");
-  }
-
   installFoQueryIFrameDevtools();
 
-  const frameId = options.frameId ?? createFrameId();
-  const verifySource = options.verifySource ?? true;
-  const win = rootNode.root.window;
-  const originalRequestFocus = rootNode.requestFocus.bind(rootNode);
-  const originalRootRequestFocus = rootNode.root.requestFocus;
-  const pendingRequests = new Map<string, FoQueryFrameRequest>();
-  const delegatedRequests = new Map<string, Types.Request>();
-  let readyTreeStateTimeout: ReturnType<typeof setTimeout> | undefined;
-  let readyTreeStateInterval: ReturnType<typeof setInterval> | undefined;
-  let focusTreeStateTimeout: ReturnType<typeof setTimeout> | undefined;
-  let treeStateScheduled = false;
-  let disposed = false;
-
-  const postToParent = (message: FoQueryFrameMessage | DevtoolsFrameMessage): boolean => {
-    if (disposed) return false;
-
-    const parentWindow = win.parent;
-    if (!parentWindow) return false;
-
-    parentWindow.postMessage(message, parentOrigin);
-    return true;
-  };
-
-  const postTreeState = () => {
-    postToParent({
-      source: FOQUERY_FRAME_MESSAGE_SOURCE,
-      version: FOQUERY_FRAME_MESSAGE_VERSION,
-      type: "tree-state",
-      frameId,
-      snapshot: serializeFoQueryDevtoolsTree(rootNode.root.xmlElement),
-    });
-  };
-
-  const requestFocus = (xpath: string, requestOptions?: Types.RequestFocusOptions) => {
-    const request: FoQueryFrameRequest = new FoQueryFrameRequest(xpath, () => {
-      postToParent({
-        source: FOQUERY_FRAME_MESSAGE_SOURCE,
-        version: FOQUERY_FRAME_MESSAGE_VERSION,
-        type: "cancel-focus",
-        frameId,
-        requestId: request.requestId,
-      });
-    });
-    pendingRequests.set(request.requestId, request);
-    postToParent({
-      source: FOQUERY_FRAME_MESSAGE_SOURCE,
-      version: FOQUERY_FRAME_MESSAGE_VERSION,
-      type: "request-focus",
-      frameId,
-      requestId: request.requestId,
-      xpath,
-      options: serializeRequestFocusOptions(requestOptions),
-    });
-    request.promise.finally(() => {
-      pendingRequests.delete(request.requestId);
-    });
-    return request;
-  };
-
-  const scheduleFocusTreeState = () => {
-    if (focusTreeStateTimeout !== undefined) {
-      clearTimeout(focusTreeStateTimeout);
-    }
-    focusTreeStateTimeout = setTimeout(() => {
-      focusTreeStateTimeout = undefined;
-      postTreeState();
-    }, 0);
-  };
-
-  const onMessage = (event: MessageEvent) => {
-    const message = parseFrameMessage(event.data);
-    if (!message) return;
-    if (parentOrigin !== "*" && event.origin !== parentOrigin) return;
-    if (verifySource && event.source !== win.parent) return;
-
-    // Answered regardless of frameId: it lets a parent without an explicit frameId adopt ours.
-    if (message.type === "request-tree-state") {
-      postTreeState();
-      return;
-    }
-    if (message.frameId !== frameId) return;
-
-    if (message.type === "delegate-focus") {
-      const localRequest = new FoQueryRequest(message.xpath, rootNode.root, message.options, {
-        skipAppCoordination: true,
-      });
-      delegatedRequests.set(message.requestId, localRequest);
-      localRequest.promise.then((status) => {
-        delegatedRequests.delete(message.requestId);
-        postToParent({
-          source: FOQUERY_FRAME_MESSAGE_SOURCE,
-          version: FOQUERY_FRAME_MESSAGE_VERSION,
-          type: "focus-result",
-          frameId,
-          requestId: message.requestId,
-          status,
-        });
-      });
-    } else if (message.type === "child-ready") {
-      postTreeState();
-    } else if (message.type === "focus-result") {
-      pendingRequests.get(message.requestId)?.complete(message.status);
-      pendingRequests.delete(message.requestId);
-    } else if (message.type === "cancel-focus") {
-      delegatedRequests.get(message.requestId)?.cancel();
-    } else if (message.type === "devtools-highlight") {
-      highlightDevtoolsTarget(rootNode, message.xpath);
-    } else if (message.type === "devtools-clear-highlight") {
-      clearDevtoolsTarget(rootNode, message.xpath);
-    } else if (message.type === "devtools-inspect") {
-      inspectDevtoolsTarget(rootNode, message.xpath);
-    }
-  };
-
-  // Coalesce bursts of tree changes (e.g. a whole React commit) into one snapshot.
-  const scheduleTreeState = () => {
-    if (treeStateScheduled) return;
-    treeStateScheduled = true;
-    queueMicrotask(() => {
-      treeStateScheduled = false;
-      postTreeState();
-    });
-  };
-
-  win.addEventListener("message", onMessage);
-  win.document.addEventListener("focusin", scheduleFocusTreeState, true);
-  const unsubscribe = rootNode.root.subscribe(scheduleTreeState);
-
-  rootNode.requestFocus = requestFocus;
-  rootNode.root.requestFocus = requestFocus;
-
-  postToParent({
-    source: FOQUERY_FRAME_MESSAGE_SOURCE,
-    version: FOQUERY_FRAME_MESSAGE_VERSION,
-    type: "child-ready",
-    frameId,
-  });
-  postTreeState();
-  readyTreeStateTimeout = setTimeout(postTreeState, 0);
-  let readyTreeStateRepeats = 0;
-  readyTreeStateInterval = setInterval(() => {
-    readyTreeStateRepeats += 1;
-    postTreeState();
-    if (readyTreeStateRepeats >= 5 && readyTreeStateInterval !== undefined) {
-      clearInterval(readyTreeStateInterval);
-      readyTreeStateInterval = undefined;
-    }
-  }, 50);
-
-  const connection: FoQueryChildFrameConnection = {
-    frameId,
-    rootNode,
-    requestFocus,
-    dispose: () => {
-      if (disposed) return;
-      disposed = true;
-      win.removeEventListener("message", onMessage);
-      win.document.removeEventListener("focusin", scheduleFocusTreeState, true);
-      unsubscribe();
-      if (readyTreeStateTimeout !== undefined) {
-        clearTimeout(readyTreeStateTimeout);
-        readyTreeStateTimeout = undefined;
-      }
-      if (readyTreeStateInterval !== undefined) {
-        clearInterval(readyTreeStateInterval);
-        readyTreeStateInterval = undefined;
-      }
-      if (focusTreeStateTimeout !== undefined) {
-        clearTimeout(focusTreeStateTimeout);
-        focusTreeStateTimeout = undefined;
-      }
-      rootNode.requestFocus = originalRequestFocus;
-      rootNode.root.requestFocus = originalRootRequestFocus;
-      pendingRequests.forEach((request) => request.cancel());
-      pendingRequests.clear();
-      delegatedRequests.forEach((request) => request.cancel());
-      delegatedRequests.clear();
-      if (activeChildFrameConnections.get(rootNode) === connection) {
-        activeChildFrameConnections.delete(rootNode);
+  return connectChildFrame(rootNode, options, {
+    serializeTree: serializeFoQueryDevtoolsTree,
+    onUnknownMessage: (message) => {
+      if (typeof message.xpath !== "string") return;
+      if (message.type === "devtools-highlight") {
+        highlightDevtoolsTarget(rootNode, message.xpath);
+      } else if (message.type === "devtools-clear-highlight") {
+        clearDevtoolsTarget(rootNode, message.xpath);
+      } else if (message.type === "devtools-inspect") {
+        inspectDevtoolsTarget(rootNode, message.xpath);
       }
     },
-  };
-
-  activeChildFrameConnections.set(rootNode, connection);
-
-  return connection;
+  });
 }
 
 function serializeFoQueryDevtoolsTree(xmlElement: Types.XmlElement): DevtoolsSerializedFoQueryNode {
@@ -459,62 +272,4 @@ function clearDevtoolsHighlight(win: Window & typeof globalThis): void {
     else element.removeAttribute("style");
   }
   (win as unknown as Record<string, unknown>).__FOQUERY_DEVTOOLS_HIGHLIGHT__ = undefined;
-}
-
-function parseFrameMessage(data: unknown): FoQueryFrameMessage | DevtoolsFrameMessage | undefined {
-  if (!data || typeof data !== "object") return undefined;
-  const message = data as Partial<FoQueryFrameMessage | DevtoolsFrameMessage>;
-  if (message.source !== FOQUERY_FRAME_MESSAGE_SOURCE) return undefined;
-  if (message.version !== FOQUERY_FRAME_MESSAGE_VERSION) return undefined;
-  if (typeof message.frameId !== "string") return undefined;
-  if (typeof message.type !== "string") return undefined;
-  return message as FoQueryFrameMessage | DevtoolsFrameMessage;
-}
-
-function serializeRequestFocusOptions(
-  options: Types.RequestFocusOptions | undefined,
-): SerializedRequestFocusOptions | undefined {
-  if (!options) return undefined;
-  return {
-    timeout: options.timeout,
-    focusOptions: options.focusOptions,
-  };
-}
-
-function createRequestId(prefix: string): string {
-  requestIdCounter += 1;
-  return `${prefix}-${requestIdCounter}`;
-}
-
-class FoQueryFrameRequest implements Types.Request {
-  private _resolve: ((status: Types.RequestStatus) => void) | undefined;
-
-  public readonly requestId = createRequestId("foquery-request");
-  public readonly promise: Promise<Types.RequestStatus>;
-  public readonly diagnostics = undefined;
-  public status: Types.RequestStatus = RequestStatus.Waiting;
-
-  constructor(
-    public readonly xpath: string,
-    private readonly _onCancel?: () => void,
-  ) {
-    this.promise = new Promise((resolve) => {
-      this._resolve = resolve;
-    });
-  }
-
-  public complete(status: Types.RequestStatus): boolean {
-    if (!this._resolve) return false;
-    this.status = status;
-    this._resolve(status);
-    this._resolve = undefined;
-    return true;
-  }
-
-  /** Cancels locally and tells the other frame to stop working on the request. */
-  public cancel(): void {
-    if (this.complete(RequestStatus.Canceled)) {
-      this._onCancel?.();
-    }
-  }
 }

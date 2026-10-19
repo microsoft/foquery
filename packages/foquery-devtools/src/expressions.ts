@@ -277,9 +277,9 @@ export function activeRequestExpression(globalName: string): string {
     ${serializeElSnippet()}
     ${serializeDiagSnippet()}
 
-    // If resolved and not yet dispatched, dispatch focusin for the winner
-    // (page may not be OS-focused, so el.focus() might have been a no-op)
-    if (req.status !== 1 && !req.__focusinDispatched) {
+    // Once a request succeeded, dispatch focusin for the winner (the page may not be OS-focused,
+    // in which case focus events don't fire). Other outcomes never moved focus.
+    if (req.status === 2 && !req.__focusinDispatched) {
       req.__focusinDispatched = true;
       var diag = req.diagnostics;
       if (diag && diag.winner && diag.winner.foQueryLeafNode) {
