@@ -73,9 +73,9 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
   public rename(name: string): void {
     if (this.node.name === name) return;
 
-    this.node.name = name;
-
+    // Throws on an invalid XML name before anything is changed.
     const newXmlElement: Types.XmlElement = this._root.xmlDoc.createElement(name);
+    this.node.name = name;
     newXmlElement.setAttribute("type", "parent");
     if (this.node.lastFocused !== undefined) {
       newXmlElement.setAttribute("lastFocused", this.node.lastFocused.toString());

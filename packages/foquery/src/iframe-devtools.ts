@@ -4,6 +4,7 @@
  */
 import * as Types from "./types";
 import {
+  createFrameId,
   FOQUERY_FRAME_MESSAGE_SOURCE,
   FOQUERY_FRAME_MESSAGE_VERSION,
   FoQueryIFrameParentNode,
@@ -89,7 +90,7 @@ export function connectFoQueryChildFrameDevtools(
 
   installFoQueryIFrameDevtools();
 
-  const frameId = options?.frameId ?? createRequestId("foquery-frame");
+  const frameId = options?.frameId ?? createFrameId();
   const parentOrigin = options?.parentOrigin ?? "*";
   const verifySource = options?.verifySource ?? true;
   const win = rootNode.root.window;

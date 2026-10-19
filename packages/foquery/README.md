@@ -34,6 +34,10 @@ header.query("./SelectedItem");
 header.requestFocus("./SelectedItem");
 ```
 
+Relative XPaths are evaluated from the node's XML element: `rootNode.query("header")` and `rootNode.requestFocus("header/SelectedItem")` both start at the root element. Names must be valid XML names; constructors and `rename()` throw on an invalid name without changing the tree.
+
+Tree subscribers are isolated from each other: an exception thrown by one (for example, from an `arbiter` or leaf `focus` callback run by a pending request) is reported via `window.reportError()` and doesn't stop the other subscribers or the tree change that triggered it.
+
 ## Optional iframe API
 
 Iframe support lives in `foquery/iframe` and is not imported by the default `foquery` entrypoint.
@@ -64,7 +68,7 @@ rootNode.requestFocus("//content/message/CardInIframe//Card/DefaultFocusable");
 
 The iframe node receives serialized child tree snapshots through `postMessage` and imports them under its XML element. Queries can return local `Types.XmlElement` objects and remote iframe-backed XML elements in the same result array.
 
-When `frameId` is omitted, the node adopts the frameId announced by the document loaded in its iframe (messages whose `source` is `iframe.contentWindow`), so several iframes work without coordinating ids. If the iframe loads a document with a different frameId, the old snapshot is dropped and pending requests are re-delegated to the new document. With `verifySource: false` the sender can't be identified, so pass the same explicit `frameId` to both sides.
+When `frameId` is omitted, the node adopts the frameId announced by the document loaded in its iframe (messages whose `source` is `iframe.contentWindow`), so several iframes work without coordinating ids. Generated default frameIds include a random part, so they don't repeat across child documents. If the iframe loads a document with a different frameId, the old snapshot is dropped and pending requests are re-delegated to the new document. With `verifySource: false` the sender can't be identified, so pass the same explicit `frameId` to both sides.
 
 `remove()` detaches the node and stops listening; appending it again reconnects and asks the child for a fresh snapshot. `dispose()` disconnects permanently.
 
@@ -81,7 +85,7 @@ childRoot.appendParent(card);
 card.appendLeaf(new FoQueryLeafNode(["DefaultFocusable"], childRoot.root), button);
 ```
 
-The child posts its current tree upward whenever it changes (synchronous bursts of changes are coalesced into one message) and whenever the parent node asks for it. Child-originated `requestFocus()` calls are forwarded upward to the owning FoQuery app root so it can preserve single-active-request behavior within that root window and its iframe subtree while routing through nested iframe boundaries. Children never receive the parent tree.
+The child posts its current tree upward whenever it changes (synchronous bursts of changes are coalesced into one message), after focus moves inside it (so the parent ranks its candidates by fresh `lastFocused` values), and whenever the parent node asks for it. Child-originated `requestFocus()` calls are forwarded upward to the owning FoQuery app root so it can preserve single-active-request behavior within that root window and its iframe subtree while routing through nested iframe boundaries. Children never receive the parent tree.
 
 The child only accepts messages whose `source` is `window.parent`. If the parent frame's code drives the iframe from its own JavaScript realm (for example, rendering into a same-origin iframe), pass `verifySource: false` to both `connectFoQueryChildFrame()` and the parent `FoQueryIFrameParentNode`.
 

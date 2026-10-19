@@ -48,8 +48,14 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
       },
 
       notify: (parentOrLeaf: Types.ParentNode | Types.LeafNode, removed?: boolean) => {
+        // A throwing subscriber (e.g. a request running a user arbiter or focus callback) must
+        // not starve the others or break the tree mutation that triggered the notification.
         this._subscriptions.forEach((callback) => {
-          callback(parentOrLeaf, removed);
+          try {
+            callback(parentOrLeaf, removed);
+          } catch (error) {
+            reportError(win, error);
+          }
         });
       },
 
@@ -71,7 +77,8 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
   }
 
   public query(xpath: string): Types.XmlElement[] {
-    return evaluateXPath(this.root.xmlDoc, this.root.xmlDoc, xpath);
+    // Same context as requestFocus(), so relative XPaths match the same nodes in both.
+    return evaluateXPath(this.root.xmlDoc, this.root.xmlElement, xpath);
   }
 
   public requestFocus(xpath: string, options?: Types.RequestFocusOptions): FoQueryRequest {
@@ -83,5 +90,15 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
     return () => {
       this.root.checkCallbacks.delete(callback);
     };
+  }
+}
+
+function reportError(win: Window & typeof globalThis, error: unknown): void {
+  if (typeof win.reportError === "function") {
+    win.reportError(error);
+  } else {
+    setTimeout(() => {
+      throw error;
+    }, 0);
   }
 }

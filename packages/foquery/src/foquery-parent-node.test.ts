@@ -123,4 +123,17 @@ describe("FoQueryParentNode", () => {
 
     expect(header.xmlElement).toBe(xmlBefore);
   });
+
+  it("leaves the node unchanged when renamed to an invalid XML name", () => {
+    const rootNode = new FoQueryRootNode(window);
+    const header = new FoQueryParentNode("header", rootNode.root);
+    rootNode.appendParent(header);
+    const xmlBefore = header.xmlElement;
+
+    expect(() => header.rename("bad name")).toThrow();
+
+    expect(header.node.name).toBe("header");
+    expect(header.xmlElement).toBe(xmlBefore);
+    expect(rootNode.query("//header")).toEqual([xmlBefore]);
+  });
 });

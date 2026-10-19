@@ -96,7 +96,9 @@ export class FoQueryRequest implements Types.Request {
   private _focusOptions: FocusOptions | undefined;
   private _requestFocusOptions: Types.RequestFocusOptions | undefined;
   private _delegatedRequest: Types.Request | undefined;
-  private _delegatedRemoteKey: string | undefined;
+  private _delegatedRemote:
+    | Pick<Types.RemoteFrameRef, "iframeParentNode" | "frameId" | "childXPath">
+    | undefined;
   private _remoteFocusDelegationInProgress = false;
   private _delegatedFocusSupersedeRequested = false;
   private _delegatedFocusHandoffTimeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -222,7 +224,7 @@ export class FoQueryRequest implements Types.Request {
     this._delegatedFocusSupersedeRequested = false;
     this._delegatedRequest?.cancel();
     this._delegatedRequest = undefined;
-    this._delegatedRemoteKey = undefined;
+    this._delegatedRemote = undefined;
     this._stopPolling();
 
     if (this._timeoutId !== undefined) {
@@ -526,9 +528,15 @@ export class FoQueryRequest implements Types.Request {
     const delegateFocus = remoteRef.iframeParentNode.iframeDelegateFocus;
     if (!delegateFocus) return;
 
-    const remoteKey = `${remoteRef.frameId}:${remoteRef.childXPath}`;
     if (this._delegatedRequest?.status === RequestStatus.Waiting) {
-      if (this._delegatedRemoteKey === remoteKey) {
+      // Compared by iframe node identity: two iframes may announce the same frameId.
+      const delegated = this._delegatedRemote;
+      if (
+        delegated &&
+        delegated.iframeParentNode === remoteRef.iframeParentNode &&
+        delegated.frameId === remoteRef.frameId &&
+        delegated.childXPath === remoteRef.childXPath
+      ) {
         return;
       }
       this._delegatedRequest.cancel();
@@ -541,14 +549,18 @@ export class FoQueryRequest implements Types.Request {
     }
     const request = delegateFocus(remoteRef.childXPath, this._requestFocusOptions);
     this._delegatedRequest = request;
-    this._delegatedRemoteKey = remoteKey;
+    this._delegatedRemote = {
+      iframeParentNode: remoteRef.iframeParentNode,
+      frameId: remoteRef.frameId,
+      childXPath: remoteRef.childXPath,
+    };
 
     request.promise.then((status) => {
       if (this._delegatedRequest !== request) {
         return;
       }
       this._delegatedRequest = undefined;
-      this._delegatedRemoteKey = undefined;
+      this._delegatedRemote = undefined;
       this._remoteFocusDelegationInProgress = false;
       if (this._delegatedFocusHandoffTimeoutId !== undefined) {
         clearTimeout(this._delegatedFocusHandoffTimeoutId);

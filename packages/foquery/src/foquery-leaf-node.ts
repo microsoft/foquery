@@ -16,10 +16,12 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
 
   constructor(names: string[], root: Types.RootNode, focus?: () => boolean) {
     this._root = root;
+    names = uniqueNames(names);
+    validateNames(root.xmlDoc, names);
 
     this.leaf = {
       xmlElements: new Map(),
-      names: uniqueNames(names),
+      names,
       element: undefined!,
       parent: undefined,
       lastFocused: undefined,
@@ -51,6 +53,7 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
 
   public rename(names: string[]): void {
     names = uniqueNames(names);
+    validateNames(this._root.xmlDoc, names);
 
     if (!this._attached || !this._parent) {
       this.leaf.names = names;
@@ -73,9 +76,7 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
         newXmlElements.set(name, existing);
         oldXmlElements.delete(name);
       } else {
-        const xmlElement: Types.XmlElement = this._root.xmlDoc.createElement(name);
-        xmlElement.setAttribute("type", "leaf");
-        xmlElement.foQueryLeafNode = this.leaf;
+        const xmlElement = this._createXmlElement(name);
         if (this.leaf.lastFocused !== undefined) {
           xmlElement.setAttribute("lastFocused", this.leaf.lastFocused.toString());
         }
@@ -95,6 +96,13 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
     this._root.notify(this.leaf);
   }
 
+  private _createXmlElement(name: string): Types.XmlElement {
+    const xmlElement: Types.XmlElement = this._root.xmlDoc.createElement(name);
+    xmlElement.setAttribute("type", "leaf");
+    xmlElement.foQueryLeafNode = this.leaf;
+    return xmlElement;
+  }
+
   /** @internal Called by FoQueryParentNode/FoQueryRootNode.appendLeaf() */
   _attach(parent: Types.ParentNode, element: HTMLElement): void {
     if (this._attached) return;
@@ -110,9 +118,7 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
     parent.leafs.add(this.leaf);
 
     for (const name of this.leaf.names) {
-      const xmlElement: Types.XmlElement = this._root.xmlDoc.createElement(name);
-      xmlElement.setAttribute("type", "leaf");
-      xmlElement.foQueryLeafNode = this.leaf;
+      const xmlElement = this._createXmlElement(name);
       this.leaf.xmlElements.set(name, xmlElement);
       parent.xmlElement.appendChild(xmlElement);
     }
@@ -157,6 +163,13 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
     this.leaf.xmlElements.clear();
 
     this._root.notify(this.leaf, true);
+  }
+}
+
+/** Throws on an invalid XML name, so that no partial tree change is made later. */
+function validateNames(xmlDoc: Document, names: string[]): void {
+  for (const name of names) {
+    xmlDoc.createElement(name);
   }
 }
 

@@ -14,6 +14,7 @@ import {
   FoQueryIFrameParentNode,
   connectFoQueryChildFrame,
   serializeFoQueryTree,
+  type SerializedFoQueryNode,
 } from "./iframe";
 
 interface CrossOriginTestServers {
@@ -2676,6 +2677,114 @@ describe("FoQuery iframe support", () => {
         } finally {
           frame.remove();
           iframe.remove();
+        }
+      });
+    });
+
+    describe("re-audit", () => {
+      function createLeafTreeState(frameId: string, lastFocused: number) {
+        return frameMessage({
+          type: "tree-state",
+          frameId,
+          snapshot: {
+            type: "parent",
+            name: "FrameRoot",
+            children: [
+              {
+                type: "parent",
+                name: "Card",
+                children: [{ type: "leaf", name: "DefaultFocusable", lastFocused }],
+              },
+            ],
+          },
+        });
+      }
+
+      it("re-delegates when the winner moves to another iframe announcing the same frameId", async () => {
+        const left = document.createElement("iframe");
+        const right = document.createElement("iframe");
+        document.body.append(left, right);
+        const leftSpy = vi.spyOn(left.contentWindow!, "postMessage");
+        const rightSpy = vi.spyOn(right.contentWindow!, "postMessage");
+        const rootNode = new FoQueryRootNode(window);
+        const leftFrame = new FoQueryIFrameParentNode("Left", rootNode.root, left, {
+          frameId: "shared",
+        });
+        const rightFrame = new FoQueryIFrameParentNode("Right", rootNode.root, right, {
+          frameId: "shared",
+        });
+        rootNode.appendParent(leftFrame);
+        rootNode.appendParent(rightFrame);
+        dispatchFrameMessage(left, createLeafTreeState("shared", 7));
+        dispatchFrameMessage(right, createLeafTreeState("shared", 1));
+        leftSpy.mockClear();
+        rightSpy.mockClear();
+
+        try {
+          const request = rootNode.requestFocus("//Card/DefaultFocusable");
+          expect(findMessage(leftSpy, "delegate-focus")).toHaveLength(1);
+          expect(findMessage(rightSpy, "delegate-focus")).toHaveLength(0);
+
+          dispatchFrameMessage(right, createLeafTreeState("shared", 100));
+
+          expect(findMessage(leftSpy, "cancel-focus")).toHaveLength(1);
+          const [rightDelegate] = findMessage(rightSpy, "delegate-focus");
+          expect(rightDelegate).toBeDefined();
+
+          dispatchFrameMessage(
+            right,
+            frameMessage({
+              type: "focus-result",
+              frameId: "shared",
+              requestId: rightDelegate.requestId,
+              status: RequestStatus.Succeeded,
+            }),
+          );
+          await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        } finally {
+          leftFrame.dispose();
+          rightFrame.dispose();
+          left.remove();
+          right.remove();
+        }
+      });
+
+      it("posts a fresh tree-state when focus moves inside the child frame", async () => {
+        const rootNode = new FoQueryRootNode(window);
+        const button = createButton(document, "Leaf");
+        const leaf = new FoQueryLeafNode(["Item"], rootNode.root);
+        rootNode.appendLeaf(leaf, button);
+        const postMessageSpy = vi.spyOn(window.parent, "postMessage");
+        const connection = connectFoQueryChildFrame(rootNode, { frameId: "focus-frame" });
+
+        try {
+          // Let the initial tree-state announcements finish.
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          postMessageSpy.mockClear();
+
+          button.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+          button.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+          await new Promise((resolve) => setTimeout(resolve, 20));
+
+          const states = findMessage(postMessageSpy, "tree-state") as unknown as {
+            snapshot: SerializedFoQueryNode;
+          }[];
+          expect(leaf.leaf.lastFocused).toBeDefined();
+          expect(states).toHaveLength(1);
+          expect(states[0].snapshot.children?.[0]).toMatchObject({
+            name: "Item",
+            lastFocused: leaf.leaf.lastFocused,
+          });
+
+          connection.dispose();
+          postMessageSpy.mockClear();
+          button.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          expect(findMessage(postMessageSpy, "tree-state")).toHaveLength(0);
+        } finally {
+          connection.dispose();
+          leaf.remove();
+          button.remove();
         }
       });
     });

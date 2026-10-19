@@ -75,4 +75,29 @@ test.describe("devtools expressions", () => {
     )(win);
     expect(query).toBe(target);
   });
+
+  test("focuses relative to the root when the root itself is the selected context", () => {
+    const root = { name: "Root", children: [], leafs: [], xmlElement: { children: [] } };
+    const requested: string[] = [];
+    const win: Record<string, unknown> = {
+      foquery: {
+        root,
+        requestFocus: (xpath: string) => {
+          requested.push(xpath);
+          return { status: 1, diagnostics: undefined };
+        },
+      },
+    };
+    const tree = new Function("window", `return ${serializeTreeExpression("foquery")}`)(win) as {
+      parentId: number;
+    };
+
+    const result = new Function(
+      "window",
+      `return ${focusExpression("foquery", "Item", tree.parentId)}`,
+    )(win) as { status: string } | null;
+
+    expect(requested).toEqual(["Item"]);
+    expect(result).toMatchObject({ status: "waiting" });
+  });
 });

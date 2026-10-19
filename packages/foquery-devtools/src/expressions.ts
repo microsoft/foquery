@@ -158,7 +158,8 @@ export function queryXPathExpression(
       ${nodeIdSnippet()}
       ${contextSetup}
 
-      var ctxEl = contextNode ? contextNode.xmlElement : xmlDoc;
+      // Same context as requestFocus(), which evaluates relative to the root element.
+      var ctxEl = contextNode ? contextNode.xmlElement : root.xmlElement;
       var results = evalXPath(${JSON.stringify(xpath)}, ctxEl);
       return {
         error: false,
@@ -198,7 +199,10 @@ export function focusExpression(
     ${serializeElSnippet()}
     ${contextSetup}
 
-    var req = contextNode ? contextNode.xmlElement.foQueryParentInst.requestFocus(${JSON.stringify(xpath)}) : inst.requestFocus(${JSON.stringify(xpath)});
+    // The root has no FoQueryParentNode instance; its requests go through the root node.
+    var parentInst = contextNode && contextNode !== root ? contextNode.xmlElement.foQueryParentInst : null;
+    if (contextNode && contextNode !== root && !parentInst) return null;
+    var req = parentInst ? parentInst.requestFocus(${JSON.stringify(xpath)}) : inst.requestFocus(${JSON.stringify(xpath)});
     var diag = req.diagnostics;
     if (!diag) return { matched: [], candidates: [], winner: null, status: "waiting", xpath: ${JSON.stringify(xpath)} };
 

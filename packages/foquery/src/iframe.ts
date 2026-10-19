@@ -434,6 +434,7 @@ export function connectFoQueryChildFrame(
   const delegatedRequests = new Map<string, Types.Request>();
   let readyTreeStateTimeout: ReturnType<typeof setTimeout> | undefined;
   let readyTreeStateInterval: ReturnType<typeof setInterval> | undefined;
+  let focusTreeStateTimeout: ReturnType<typeof setTimeout> | undefined;
   let treeStateScheduled = false;
   let disposed = false;
 
@@ -527,7 +528,18 @@ export function connectFoQueryChildFrame(
     });
   };
 
+  // Focus changes update lastFocused without a tree notification; the parent needs them to
+  // rank this frame's candidates. A timeout lets the leaves' own focusin listeners run first.
+  const scheduleFocusTreeState = () => {
+    if (focusTreeStateTimeout !== undefined) return;
+    focusTreeStateTimeout = setTimeout(() => {
+      focusTreeStateTimeout = undefined;
+      if (!disposed) postTreeState();
+    }, 0);
+  };
+
   win.addEventListener("message", onMessage);
+  win.document.addEventListener("focusin", scheduleFocusTreeState, true);
   const unsubscribe = rootNode.root.subscribe(scheduleTreeState);
 
   rootNode.requestFocus = requestFocus;
@@ -559,7 +571,12 @@ export function connectFoQueryChildFrame(
       if (disposed) return;
       disposed = true;
       win.removeEventListener("message", onMessage);
+      win.document.removeEventListener("focusin", scheduleFocusTreeState, true);
       unsubscribe();
+      if (focusTreeStateTimeout !== undefined) {
+        clearTimeout(focusTreeStateTimeout);
+        focusTreeStateTimeout = undefined;
+      }
       if (readyTreeStateTimeout !== undefined) {
         clearTimeout(readyTreeStateTimeout);
         readyTreeStateTimeout = undefined;
@@ -638,9 +655,21 @@ function serializeRequestFocusOptions(
   };
 }
 
-function createFrameId(): string {
+/**
+ * @internal Random part: every child document starts its own counter, so counters alone collide.
+ */
+export function createFrameId(): string {
   frameIdCounter += 1;
-  return `foquery-frame-${frameIdCounter}`;
+  return `foquery-frame-${randomIdPart()}-${frameIdCounter}`;
+}
+
+function randomIdPart(): string {
+  const cryptoApi = (globalThis as { crypto?: Crypto }).crypto;
+  if (cryptoApi?.getRandomValues) {
+    const values = cryptoApi.getRandomValues(new Uint32Array(2));
+    return Array.from(values, (value) => value.toString(36)).join("");
+  }
+  return Math.random().toString(36).slice(2);
 }
 
 function createRequestId(): string {
