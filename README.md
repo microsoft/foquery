@@ -12,6 +12,8 @@ A library for building and querying a parallel XML tree that mirrors a UI compon
 | [`foquery-devtools`](packages/foquery-devtools/) | Chrome DevTools extension for inspecting FoQuery trees                |
 | [`example`](packages/example/)                   | React example app demonstrating all features                          |
 
+`foquery`, `foquery-react`, and `foquery-dom` support both ES modules (`import`) and CommonJS (`require`), including their optional subpaths. CommonJS Jest tests can load them without transforming FoQuery in `node_modules`.
+
 ## Iframe support
 
 Iframe integration is available from optional subpath imports so the default packages stay tree-shakeable when cross-frame focus is not used:

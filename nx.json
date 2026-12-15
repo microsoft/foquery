@@ -15,7 +15,7 @@
   "targetDefaults": {
     "build": {
       "dependsOn": ["^build"],
-      "inputs": ["production", "^production"],
+      "inputs": ["production", "^production", "{workspaceRoot}/scripts/build-package.mjs"],
       "cache": true
     },
     "typecheck": {

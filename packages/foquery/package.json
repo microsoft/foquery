@@ -4,19 +4,34 @@
   "description": "XPath-based focus query tree",
   "license": "MIT",
   "type": "module",
-  "main": "./dist/index.js",
+  "main": "./dist/cjs/index.js",
+  "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "development": "./dist/cjs/index.development.js",
+        "default": "./dist/cjs/index.js"
+      },
       "types": "./dist/index.d.ts",
       "development": "./dist/index.development.js",
       "default": "./dist/index.js"
     },
     "./devtools": {
+      "require": {
+        "types": "./dist/cjs/devtools.d.ts",
+        "default": "./dist/cjs/devtools.js"
+      },
       "types": "./dist/devtools.d.ts",
       "default": "./dist/devtools.js"
     },
     "./iframe": {
+      "require": {
+        "types": "./dist/cjs/iframe.d.ts",
+        "development": "./dist/cjs/iframe.development.js",
+        "default": "./dist/cjs/iframe.js"
+      },
       "types": "./dist/iframe.d.ts",
       "development": "./dist/iframe.development.js",
       "default": "./dist/iframe.js"
@@ -26,10 +41,12 @@
     "dist/*.js",
     "dist/*.js.map",
     "dist/*.d.ts",
+    "dist/cjs",
     "README.md",
     "LICENSE"
   ],
   "sideEffects": [
-    "./dist/iframe.development.js"
+    "./dist/iframe.development.js",
+    "./dist/cjs/iframe.development.js"
   ]
 }

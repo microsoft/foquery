@@ -5,7 +5,7 @@
   "projectType": "library",
   "targets": {
     "build": {
-      "command": "tsc --project tsconfig.build.json",
+      "command": "node ../../scripts/build-package.mjs",
       "options": {
         "cwd": "packages/foquery-react"
       }
