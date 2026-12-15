@@ -151,8 +151,11 @@ rootNode.requestFocus("//main/SelectedItem");
 
 ## Development
 
+Use a current Node.js 22 or 24 LTS release. The lockfile uses npm's configured registry (public npm by default). To use a mirror, put `registry=<mirror URL>` and `omit-lockfile-registry-resolved=true` in the ignored root `.npmrc`.
+
 ```sh
-npm install
+npm ci
+npx playwright install chromium
 npm run dev          # start example app
 npm run all          # format → lint → typecheck → build → test
 npm run test         # run all tests

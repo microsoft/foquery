@@ -152,7 +152,7 @@ describe("FoQuery iframe support", () => {
         if (!message || typeof message !== "object") return;
 
         if (message.source === "foquery" && message.version === 1 && message.frameId === frameId) {
-          if (message.type === "delegate-focus" && message.xpath === "//Card/DefaultFocusable") {
+          if (message.type === "delegate-focus" && message.xpath === "/*/Card/DefaultFocusable") {
             button.focus();
             send({ type: "focus-result", requestId: message.requestId, status: 2 });
           } else if (message.type === "focus-result") {
@@ -219,7 +219,7 @@ describe("FoQuery iframe support", () => {
         const message = event.data;
         if (!message || message.source !== "foquery" || message.version !== 1) return;
         if (message.frameId !== frameId || message.type !== "delegate-focus") return;
-        if (message.xpath !== "//NestedCard/DeepFocusable") return;
+        if (message.xpath !== "/*/NestedCard/DeepFocusable") return;
 
         button.focus();
         send({ type: "focus-result", requestId: message.requestId, status: 2 });
@@ -320,7 +320,7 @@ describe("FoQuery iframe support", () => {
           type: "delegate-focus",
           frameId: nestedFrameId,
           requestId: nestedRequestId,
-          xpath: "//NestedCard/DeepFocusable",
+          xpath: "/*/NestedCard/DeepFocusable",
           options: message.options,
         }, "*");
       });
@@ -385,6 +385,25 @@ describe("FoQuery iframe support", () => {
     iframe.remove();
   });
 
+  it("publishes the iframe marker before notifying subscribers of a rename", () => {
+    const root = new FoQueryRootNode(window);
+    const parent = new FoQueryIFrameParentNode("Old", root.root, document.createElement("iframe"), {
+      targetOrigin: "*",
+    });
+    root.appendParent(parent);
+    let observed: Types.ParentNode | undefined;
+    const unsubscribe = root.root.subscribe(() => {
+      observed = root.query("//New[@foquery-iframe]")[0]?.foQueryIFrameParentNode;
+    });
+    try {
+      parent.rename("New");
+      expect(observed).toBe(parent.node);
+    } finally {
+      unsubscribe();
+      parent.remove();
+    }
+  });
+
   it("imports child tree-state messages as remote queryable XML elements", () => {
     const iframe = document.createElement("iframe");
     document.body.appendChild(iframe);
@@ -405,7 +424,7 @@ describe("FoQuery iframe support", () => {
     expect(results[0].tagName).toBe("DefaultFocusable");
     expect(results[0].getAttribute("type")).toBe("leaf");
     expect(results[0].foQueryRemoteFrameRef?.iframeParentNode).toBe(frame.node);
-    expect(results[0].foQueryRemoteFrameRef?.childXPath).toBe("//Card/DefaultFocusable");
+    expect(results[0].foQueryRemoteFrameRef?.childXPath).toBe("/*/Card/DefaultFocusable");
 
     frame.remove();
     iframe.remove();
@@ -799,7 +818,7 @@ describe("FoQuery iframe support", () => {
       version: FOQUERY_FRAME_MESSAGE_VERSION,
       type: "delegate-focus",
       frameId: "card-frame",
-      xpath: "//Card/DefaultFocusable",
+      xpath: "/*/Card/DefaultFocusable",
     });
 
     dispatchFrameMessage(iframe, {
@@ -858,7 +877,7 @@ describe("FoQuery iframe support", () => {
     )!;
     expect(messageData).toMatchObject({
       type: "delegate-focus",
-      xpath: "//Card/DefaultFocusable",
+      xpath: "/*/Card/DefaultFocusable",
     });
 
     dispatchFrameMessage(iframe, {
@@ -981,7 +1000,7 @@ describe("FoQuery iframe support", () => {
     const [messageData] = postMessageSpy.mock.calls[0];
     expect(messageData).toMatchObject({
       type: "delegate-focus",
-      xpath: "//CardB/DefaultFocusable",
+      xpath: "/*/CardB/DefaultFocusable",
     });
 
     dispatchFrameMessage(iframe, {
@@ -1032,7 +1051,7 @@ describe("FoQuery iframe support", () => {
     const [messageData] = rightPostMessageSpy.mock.calls[0];
     expect(messageData).toMatchObject({
       type: "delegate-focus",
-      xpath: "//Card/DefaultFocusable",
+      xpath: "/*/Card/DefaultFocusable",
     });
 
     dispatchFrameMessage(rightIframe, {
@@ -1085,7 +1104,7 @@ describe("FoQuery iframe support", () => {
     const [messageData] = postMessageSpy.mock.calls[0];
     expect(messageData).toMatchObject({
       type: "delegate-focus",
-      xpath: "//NestedFrame/DeepFocusable",
+      xpath: "/*/NestedFrame/DeepFocusable",
     });
 
     dispatchFrameMessage(iframe, {
@@ -1130,7 +1149,7 @@ describe("FoQuery iframe support", () => {
     const [messageData] = postMessageSpy.mock.calls[0];
     expect(messageData).toMatchObject({
       type: "delegate-focus",
-      xpath: "//Card/DefaultFocusable",
+      xpath: "/*/Card/DefaultFocusable",
     });
 
     dispatchFrameMessage(iframe, {
@@ -1182,7 +1201,7 @@ describe("FoQuery iframe support", () => {
     const [messageData] = postMessageSpy.mock.calls[0];
     expect(messageData).toMatchObject({
       type: "delegate-focus",
-      xpath: "//Card/DefaultFocusable",
+      xpath: "/*/Card/DefaultFocusable",
     });
 
     dispatchFrameMessage(iframe, {
@@ -1198,6 +1217,31 @@ describe("FoQuery iframe support", () => {
 
     frame.remove();
     iframe.remove();
+  });
+
+  it("recognizes delegated focus on an iframe inside a shadow root", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const iframe = document.createElement("iframe");
+    host.attachShadow({ mode: "open" }).append(iframe);
+    const root = new FoQueryRootNode(window);
+    const frame = new FoQueryIFrameParentNode("CardInIframe", root.root, iframe, {
+      targetOrigin: "*",
+      frameId: "card-frame",
+    });
+    root.appendParent(frame);
+    dispatchFrameMessage(iframe, createTreeState("card-frame"));
+    const request = root.requestFocus("//CardInIframe//Card/DefaultFocusable");
+    try {
+      expect(request.isAwaitingDelegatedFocusResult()).toBe(true);
+      iframe.dispatchEvent(new FocusEvent("focusin", { bubbles: true, composed: true }));
+      expect(request.status).toBe(RequestStatus.Waiting);
+    } finally {
+      request.cancel();
+      await request.promise;
+      frame.remove();
+      host.remove();
+    }
   });
 
   it("does not cancel a delegated request when focus enters the remote iframe candidate", async () => {
@@ -1617,7 +1661,7 @@ describe("FoQuery iframe support", () => {
     const [messageData] = rightPostMessageSpy.mock.calls[0];
     expect(messageData).toMatchObject({
       type: "delegate-focus",
-      xpath: "//Card/DefaultFocusable",
+      xpath: "/*/Card/DefaultFocusable",
     });
 
     dispatchFrameMessage(rightIframe, {
@@ -1781,7 +1825,7 @@ describe("FoQuery iframe support", () => {
         version: FOQUERY_FRAME_MESSAGE_VERSION,
         type: "request-focus",
         frameId: "child-frame",
-        xpath: "//NestedFrame//DeepFocusable",
+        xpath: "/Root/NestedFrame//DeepFocusable",
       }),
       "*",
     );
@@ -1823,7 +1867,7 @@ describe("FoQuery iframe support", () => {
         version: FOQUERY_FRAME_MESSAGE_VERSION,
         type: "request-focus",
         frameId: "child-frame",
-        xpath: "//LevelOne/LevelTwoFrame//LevelThreeFrame//DeepFocusable",
+        xpath: "/Root/LevelOne/LevelTwoFrame//LevelThreeFrame//DeepFocusable",
       }),
       "*",
     );
@@ -2089,6 +2133,18 @@ describe("FoQuery iframe support", () => {
           iframe,
           frameMessage({ type: "request-focus", frameId: "card-frame", xpath: "//Card" }),
         );
+        for (const options of [42, { timeout: "later" }, { focusOptions: false }]) {
+          dispatchFrameMessage(
+            iframe,
+            frameMessage({
+              type: "request-focus",
+              frameId: "card-frame",
+              requestId: "r",
+              xpath: "//Card",
+              options,
+            }),
+          );
+        }
 
         expect(errors).toEqual([]);
         expect(requestFocusSpy).not.toHaveBeenCalled();
@@ -2449,35 +2505,41 @@ describe("FoQuery iframe support", () => {
       }
     });
 
-    it("propagates cancel of a child-originated request to the parent", async () => {
-      const rootNode = new FoQueryRootNode(window);
-      const postMessageSpy = vi.spyOn(window.parent, "postMessage");
-      postMessageSpy.mockClear();
-      const connection = connectFoQueryChildFrame(rootNode, {
-        parentOrigin: "*",
-        frameId: "child-frame",
-      });
+    it.each(["cancel", "dispose root", "dispose connection"])(
+      "propagates child request cancellation to the parent on %s",
+      async (action) => {
+        const rootNode = new FoQueryRootNode(window);
+        const postMessageSpy = vi.spyOn(window.parent, "postMessage");
+        postMessageSpy.mockClear();
+        const connection = connectFoQueryChildFrame(rootNode, {
+          parentOrigin: "*",
+          frameId: "child-frame",
+        });
 
-      try {
-        const request = rootNode.requestFocus("//Card/DefaultFocusable");
-        const [requestMessage] = findMessage(postMessageSpy, "request-focus");
+        try {
+          const request = rootNode.requestFocus("//Card/DefaultFocusable");
+          const [requestMessage] = findMessage(postMessageSpy, "request-focus");
 
-        request.cancel();
-        request.cancel();
+          if (action === "dispose root") rootNode.dispose();
+          else if (action === "dispose connection") connection.dispose();
+          else request.cancel();
+          expect(request.status).toBe(RequestStatus.Canceled);
+          request.cancel();
 
-        await expect(request.promise).resolves.toBe(RequestStatus.Canceled);
-        expect(findMessage(postMessageSpy, "cancel-focus")).toEqual([
-          expect.objectContaining({
-            frameId: "child-frame",
-            requestId: requestMessage.requestId,
-          }),
-        ]);
-      } finally {
-        connection.dispose();
-      }
-    });
+          await expect(request.promise).resolves.toBe(RequestStatus.Canceled);
+          expect(findMessage(postMessageSpy, "cancel-focus")).toEqual([
+            expect.objectContaining({
+              frameId: "child-frame",
+              requestId: requestMessage.requestId,
+            }),
+          ]);
+        } finally {
+          connection.dispose();
+        }
+      },
+    );
 
-    it("does not post cancel-focus for child-originated requests canceled by dispose", async () => {
+    it("does not cancel an already completed child request on dispose", async () => {
       const rootNode = new FoQueryRootNode(window);
       const postMessageSpy = vi.spyOn(window.parent, "postMessage");
       postMessageSpy.mockClear();
@@ -2487,10 +2549,47 @@ describe("FoQuery iframe support", () => {
       });
 
       const request = rootNode.requestFocus("//Card/DefaultFocusable");
+      const [{ requestId }] = findMessage(postMessageSpy, "request-focus");
+      dispatchFromParent(
+        frameMessage({
+          type: "focus-result",
+          frameId: "child-frame",
+          requestId,
+          status: RequestStatus.Succeeded,
+        }),
+      );
       connection.dispose();
 
-      await expect(request.promise).resolves.toBe(RequestStatus.Canceled);
+      await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
       expect(findMessage(postMessageSpy, "cancel-focus")).toHaveLength(0);
+    });
+
+    it("settles requests through a stale connection without forwarding them", async () => {
+      const root = new FoQueryRootNode(window);
+      const connection = connectFoQueryChildFrame(root, { parentOrigin: "*" });
+      connection.dispose();
+      const request = connection.requestFocus("//Missing", { timeout: 100 });
+      await expect(request.promise).resolves.toBe(RequestStatus.Canceled);
+    });
+
+    it("ignores nonterminal and unknown focus results", async () => {
+      const root = new FoQueryRootNode(window);
+      const spy = vi.spyOn(window.parent, "postMessage");
+      spy.mockClear();
+      const connection = connectFoQueryChildFrame(root, { parentOrigin: "*" });
+      try {
+        const request = connection.requestFocus("//Item", { timeout: 1000 });
+        const [{ requestId }] = findMessage(spy, "request-focus");
+        for (const status of [RequestStatus.Waiting, 99, RequestStatus.Succeeded]) {
+          dispatchFromParent(
+            frameMessage({ type: "focus-result", frameId: connection.frameId, requestId, status }),
+          );
+        }
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+      } finally {
+        connection.dispose();
+        spy.mockRestore();
+      }
     });
 
     it("cancels the coordinated parent request when the child cancels its request", async () => {
@@ -2563,6 +2662,9 @@ describe("FoQuery iframe support", () => {
         expect(findMessage(postMessageSpy, "delegate-focus")).toHaveLength(1);
 
         dispatchFrameMessage(iframe, frameMessage({ type: "child-ready", frameId: "card-frame" }));
+        await Promise.resolve();
+        expect(rootNode.query("//CardInIframe//Card")).toHaveLength(0);
+        expect(findMessage(postMessageSpy, "delegate-focus")).toHaveLength(1);
         dispatchFrameMessage(iframe, createTreeState("card-frame"));
         await waitForCondition(() => findMessage(postMessageSpy, "delegate-focus").length === 2);
 
@@ -2706,6 +2808,7 @@ describe("FoQuery iframe support", () => {
         const malformedSnapshots: unknown[] = [
           null,
           "snapshot",
+          { type: "parent", name: "invalid root", children: [] },
           { type: "parent", name: "Root", children: "nope" },
           { type: "parent", name: "Root", children: [{ type: "parent", name: "1 invalid" }] },
           { type: "parent", name: "Root", children: [{ type: "leaf" }] },
@@ -2809,6 +2912,32 @@ describe("FoQuery iframe support", () => {
     });
 
     describe("frame identity and lifecycle", () => {
+      it("does not adopt a different document's id until its snapshot is valid", () => {
+        const root = new FoQueryRootNode(window);
+        const iframe = document.createElement("iframe");
+        document.body.append(iframe);
+        const frame = new FoQueryIFrameParentNode("Frame", root.root, iframe, {
+          targetOrigin: "*",
+        });
+        root.appendParent(frame);
+        try {
+          dispatchFrameMessage(iframe, createTreeState("first"));
+          dispatchFrameMessage(
+            iframe,
+            frameMessage({
+              type: "tree-state",
+              frameId: "second",
+              snapshot: { type: "parent", name: "Root", children: [null] },
+            }),
+          );
+          expect(frame.frameId).toBe("first");
+          expect(root.query("//Frame/Card")).toHaveLength(1);
+        } finally {
+          frame.remove();
+          iframe.remove();
+        }
+      });
+
       it("adopts the frameId announced by its own iframe when none is given", async () => {
         const leftIframe = createActualCrossOriginLeafFrame("left-document");
         const rightIframe = createActualCrossOriginLeafFrame("right-document");
@@ -3102,6 +3231,30 @@ describe("FoQuery iframe support", () => {
         }
       });
 
+      it("publishes a pending snapshot before a request that depends on it", async () => {
+        const root = new FoQueryRootNode(window);
+        const connection = connectFoQueryChildFrame(root, { parentOrigin: "*" });
+        const spy = vi.spyOn(window.parent, "postMessage");
+        spy.mockClear();
+        try {
+          root.appendLeaf(
+            new FoQueryLeafNode(["NewItem"], root.root),
+            document.createElement("button"),
+          );
+          const request = connection.requestFocus("//NewItem");
+          await Promise.resolve();
+          const messages = spy.mock.calls
+            .map(([data]) => data)
+            .filter((data) => data?.frameId === connection.frameId);
+          expect(messages.map((data) => data.type)).toEqual(["tree-state", "request-focus"]);
+          expect(messages[0].snapshot.children[0].name).toBe("NewItem");
+          request.cancel();
+        } finally {
+          connection.dispose();
+          spy.mockRestore();
+        }
+      });
+
       it("does not pick a remote candidate whose iframe element was collected", async () => {
         const iframe = document.createElement("iframe");
         document.body.appendChild(iframe);
@@ -3241,6 +3394,283 @@ describe("FoQuery iframe support", () => {
           connection.dispose();
           leaf.remove();
           button.remove();
+        }
+      });
+    });
+
+    describe("frame paths", () => {
+      function createFrame(rootNode: FoQueryRootNode, name: string, frameId: string) {
+        const iframe = document.createElement("iframe");
+        document.body.appendChild(iframe);
+        const frame = new FoQueryIFrameParentNode(name, rootNode.root, iframe, {
+          targetOrigin: "*",
+          frameId,
+        });
+        const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
+        return { iframe, frame, postMessageSpy };
+      }
+
+      function trackRequests(rootNode: FoQueryRootNode) {
+        const requests: Types.Request[] = [];
+        const requestFocus = rootNode.requestFocus.bind(rootNode);
+        vi.spyOn(rootNode, "requestFocus").mockImplementation((xpath, options) => {
+          const request = requestFocus(xpath, options);
+          requests.push(request);
+          return request;
+        });
+        return requests;
+      }
+
+      function childRequest(iframe: HTMLIFrameElement, frameId: string, xpath: string) {
+        dispatchFrameMessage(iframe, {
+          source: FOQUERY_FRAME_MESSAGE_SOURCE,
+          version: FOQUERY_FRAME_MESSAGE_VERSION,
+          type: "request-focus",
+          frameId,
+          requestId: `request-${Math.random()}`,
+          xpath,
+        });
+      }
+
+      it("answers an outstanding child request when the parent disconnects", async () => {
+        const root = new FoQueryRootNode(window);
+        const { iframe, frame, postMessageSpy } = createFrame(root, "Frame", "frame");
+        root.appendParent(frame);
+        try {
+          childRequest(iframe, "frame", "//Late");
+          frame.remove();
+          await Promise.resolve();
+          expect(findMessage(postMessageSpy, "focus-result")).toEqual([
+            expect.objectContaining({ status: RequestStatus.Canceled }),
+          ]);
+        } finally {
+          frame.dispose();
+          iframe.remove();
+        }
+      });
+
+      it("cancels an old document's pending focus when its iframe reloads", () => {
+        const root = new FoQueryRootNode(window);
+        const requests = trackRequests(root);
+        const { iframe, frame } = createFrame(root, "Frame", "frame");
+        root.appendParent(frame);
+        dispatchFrameMessage(iframe, createTreeState("frame"));
+        try {
+          childRequest(iframe, "frame", "//Late");
+          dispatchFrameMessage(iframe, frameMessage({ type: "child-ready", frameId: "frame" }));
+          expect(requests[0].status).toBe(RequestStatus.Canceled);
+        } finally {
+          requests.forEach((request) => request.cancel());
+          frame.remove();
+          iframe.remove();
+        }
+      });
+
+      it("keeps root tests and scopes each branch of a child union independently", () => {
+        const root = new FoQueryRootNode(window, "App");
+        const requests = trackRequests(root);
+        const { iframe, frame, postMessageSpy } = createFrame(root, "Frame", "frame");
+        root.appendParent(frame);
+        dispatchFrameMessage(iframe, createTreeState("frame"));
+        const local = createButton(document, "Local");
+        const leaf = new FoQueryLeafNode(["DefaultFocusable"], root.root);
+        root.appendLeaf(leaf, local);
+        leaf.leaf.lastFocused = 100;
+        try {
+          childRequest(
+            iframe,
+            "frame",
+            "/Other/Card/DefaultFocusable | /FrameRoot[false()]/Card/DefaultFocusable | //Card/Missing | //DefaultFocusable[false()]",
+          );
+          expect(findMessage(postMessageSpy, "delegate-focus")).toHaveLength(0);
+          expect(root.query(requests[0].xpath)).toHaveLength(0);
+          childRequest(iframe, "frame", "//Card/Missing | //DefaultFocusable | //Outside");
+          expect(root.query(requests[1].xpath)).toEqual(
+            root.query("//Frame/Card/DefaultFocusable"),
+          );
+          childRequest(iframe, "frame", "//DefaultFocusable | ");
+          expect(root.query(requests[2].xpath)).toHaveLength(0);
+        } finally {
+          requests.forEach((request) => request.cancel());
+          frame.remove();
+          iframe.remove();
+          local.remove();
+        }
+      });
+
+      it("scopes grouped child paths before applying positional filters and trailing steps", () => {
+        const root = new FoQueryRootNode(window, "App");
+        const requests = trackRequests(root);
+        const { iframe, frame } = createFrame(root, "Frame", "frame");
+        root.appendLeaf(
+          new FoQueryLeafNode(["DefaultFocusable"], root.root),
+          document.createElement("button"),
+        );
+        root.appendParent(frame);
+        dispatchFrameMessage(iframe, createTreeState("frame"));
+        try {
+          const expected = root.query("./Frame/Card/DefaultFocusable");
+          expect(expected).toHaveLength(1);
+          for (const path of [
+            "(//DefaultFocusable)[1]",
+            "(./Card | /FrameRoot/Other)[last()]/DefaultFocusable",
+            "((//Card[contains('a)b', ')')] | ./Other)/DefaultFocusable)[1]",
+          ]) {
+            childRequest(iframe, "frame", path);
+            expect(root.query(requests[requests.length - 1].xpath), path).toEqual(expected);
+          }
+        } finally {
+          requests.forEach((request) => request.cancel());
+          frame.remove();
+          iframe.remove();
+        }
+      });
+
+      it("scopes a child request to its own frame, not every node with the same path", async () => {
+        const rootNode = new FoQueryRootNode(window, "Root");
+        const requests = trackRequests(rootNode);
+        const content = new FoQueryParentNode("content", rootNode.root);
+        rootNode.appendParent(content);
+        const { iframe, frame, postMessageSpy } = createFrame(rootNode, "Frame", "frame");
+        content.appendParent(frame);
+        dispatchFrameMessage(iframe, createTreeState("frame"));
+
+        // A local subtree whose path ends like the frame's: //content/Frame//Card/DefaultFocusable
+        const other = new FoQueryParentNode("other", rootNode.root);
+        const otherContent = new FoQueryParentNode("content", rootNode.root);
+        const otherFrame = new FoQueryParentNode("Frame", rootNode.root);
+        const otherCard = new FoQueryParentNode("Card", rootNode.root);
+        rootNode.appendParent(other);
+        other.appendParent(otherContent);
+        otherContent.appendParent(otherFrame);
+        otherFrame.appendParent(otherCard);
+        const local = createButton(document, "Local");
+        const localLeaf = new FoQueryLeafNode(["DefaultFocusable"], rootNode.root);
+        otherCard.appendLeaf(localLeaf, local);
+        localLeaf.leaf.lastFocused = 100;
+        postMessageSpy.mockClear();
+
+        try {
+          childRequest(iframe, "frame", "//Card/DefaultFocusable");
+          await new Promise((resolve) => setTimeout(resolve, 20));
+
+          expect(requests.map((request) => request.xpath)).toEqual([
+            "/Root/content/Frame//Card/DefaultFocusable",
+          ]);
+          expect(document.activeElement).not.toBe(local);
+          expect(findMessage(postMessageSpy, "delegate-focus")).toEqual([
+            expect.objectContaining({ xpath: "/*/Card/DefaultFocusable" }),
+          ]);
+        } finally {
+          requests.forEach((request) => request.cancel());
+          frame.dispose();
+          iframe.remove();
+          local.remove();
+        }
+      });
+
+      it("scopes a child request to its own frame among same-named sibling frames", async () => {
+        const rootNode = new FoQueryRootNode(window, "Root");
+        const requests = trackRequests(rootNode);
+        const first = createFrame(rootNode, "Frame", "first");
+        const second = createFrame(rootNode, "Frame", "second");
+        rootNode.appendParent(first.frame);
+        rootNode.appendParent(second.frame);
+        const firstState = createTreeState("first");
+        firstState.snapshot.children[0].children[0].lastFocused = 100;
+        dispatchFrameMessage(first.iframe, firstState);
+        dispatchFrameMessage(second.iframe, createTreeState("second"));
+        first.postMessageSpy.mockClear();
+        second.postMessageSpy.mockClear();
+
+        try {
+          childRequest(second.iframe, "second", "//Card/DefaultFocusable");
+          await new Promise((resolve) => setTimeout(resolve, 20));
+
+          expect(requests.map((request) => request.xpath)).toEqual([
+            "/Root/Frame[2]//Card/DefaultFocusable",
+          ]);
+          expect(findMessage(first.postMessageSpy, "delegate-focus")).toHaveLength(0);
+          expect(findMessage(second.postMessageSpy, "delegate-focus")).toHaveLength(1);
+        } finally {
+          requests.forEach((request) => request.cancel());
+          first.frame.dispose();
+          second.frame.dispose();
+          first.iframe.remove();
+          second.iframe.remove();
+        }
+      });
+
+      it("maps a child's absolute path from its root onto the frame", async () => {
+        const rootNode = new FoQueryRootNode(window, "Root");
+        const requests = trackRequests(rootNode);
+        const { iframe, frame, postMessageSpy } = createFrame(rootNode, "Frame", "frame");
+        rootNode.appendParent(frame);
+        dispatchFrameMessage(iframe, createTreeState("frame"));
+        postMessageSpy.mockClear();
+
+        try {
+          childRequest(iframe, "frame", "/FrameRoot/Card/DefaultFocusable");
+          await new Promise((resolve) => setTimeout(resolve, 20));
+
+          expect(requests.map((request) => request.xpath)).toEqual([
+            "/Root/Frame/Card/DefaultFocusable",
+          ]);
+
+          expect(findMessage(postMessageSpy, "delegate-focus")).toEqual([
+            expect.objectContaining({ xpath: "/*/Card/DefaultFocusable" }),
+          ]);
+        } finally {
+          requests.forEach((request) => request.cancel());
+          frame.dispose();
+          iframe.remove();
+        }
+      });
+
+      it("delegates paths that select exactly the chosen element in the child", () => {
+        const childRoot = new FoQueryRootNode(window, "FrameRoot");
+        const nested = new FoQueryParentNode("Nested", childRoot.root);
+        const card = new FoQueryParentNode("Card", childRoot.root);
+        const nestedCard = new FoQueryParentNode("Card", childRoot.root);
+        childRoot.appendParent(card);
+        childRoot.appendParent(nested);
+        nested.appendParent(nestedCard);
+        const elements: HTMLButtonElement[] = [];
+        for (const parent of [card, card, nestedCard]) {
+          const button = createButton(document, "Item");
+          elements.push(button);
+          parent.appendLeaf(new FoQueryLeafNode(["Item"], childRoot.root), button);
+        }
+        const rootNode = new FoQueryRootNode(window, "Root");
+        const { iframe, frame } = createFrame(rootNode, "Frame", "frame");
+        rootNode.appendParent(frame);
+
+        try {
+          dispatchFrameMessage(iframe, {
+            source: FOQUERY_FRAME_MESSAGE_SOURCE,
+            version: FOQUERY_FRAME_MESSAGE_VERSION,
+            type: "tree-state",
+            frameId: "frame",
+            snapshot: serializeFoQueryTree(childRoot.root.xmlElement),
+          });
+
+          const remoteItems = rootNode.query("//Frame//Item");
+          const childItems = childRoot.query("//Item");
+          expect(remoteItems).toHaveLength(3);
+          expect(remoteItems.map((item) => item.foQueryRemoteFrameRef!.childXPath)).toEqual([
+            "/*/Card/Item[1]",
+            "/*/Card/Item[2]",
+            "/*/Nested/Card/Item",
+          ]);
+          remoteItems.forEach((item, index) => {
+            expect(childRoot.query(item.foQueryRemoteFrameRef!.childXPath)).toEqual([
+              childItems[index],
+            ]);
+          });
+        } finally {
+          frame.dispose();
+          iframe.remove();
+          elements.forEach((element) => element.remove());
         }
       });
     });

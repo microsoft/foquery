@@ -2,9 +2,9 @@
  * Copyright (c) Microsoft Corporation. All rights reserved.
  * Licensed under the MIT License.
  */
-import * as Types from "./types";
-import { FoQueryRootNode } from "./foquery-root-node";
-import { FoQueryRequest } from "./foquery-request";
+import * as Types from "./types.js";
+import { FoQueryRootNode } from "./foquery-root-node.js";
+import { FoQueryRequest } from "./foquery-request.js";
 
 export type FoQueryDevtoolsOption = boolean | string;
 

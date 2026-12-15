@@ -4,7 +4,7 @@
  */
 import * as React from "react";
 import type { Types } from "foquery";
-import type { FoQueryParentNode, FoQueryLeafNode } from "foquery";
+import { FoQueryRootNode, type FoQueryParentNode, type FoQueryLeafNode } from "foquery";
 
 export interface FoQueryContextProps {
   root: Types.RootNode;
@@ -20,3 +20,24 @@ export interface FoQueryContextProps {
 }
 
 export const FoQueryContext = React.createContext<FoQueryContextProps | undefined>(undefined);
+
+export function useFoQueryRoot(win: Window & typeof globalThis, rootName = "Root") {
+  const provider = React.useMemo(() => {
+    const rootNode = new FoQueryRootNode(win, rootName);
+    const { root } = rootNode;
+    const contextProps: FoQueryContextProps = {
+      root,
+      node: root,
+      appendParent: (child) => rootNode.appendParent(child),
+      appendLeaf: (leaf, element) => rootNode.appendLeaf(leaf, element),
+      query: (xpath) => rootNode.query(xpath),
+      // Child frame connections install their forwarding method after mount.
+      requestFocus: (xpath, options) => rootNode.requestFocus(xpath, options),
+      subscribe: root.subscribe,
+      notify: root.notify,
+    };
+    return { rootNode, contextProps };
+  }, [win, rootName]);
+  React.useLayoutEffect(() => () => provider.rootNode.dispose(), [provider]);
+  return provider;
+}

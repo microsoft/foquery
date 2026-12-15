@@ -3,10 +3,10 @@
  * Licensed under the MIT License.
  */
 import * as React from "react";
-import { useContext, useRef, useMemo, useLayoutEffect } from "react";
+import { useContext, useMemo, useLayoutEffect } from "react";
 import type { Types } from "foquery";
 import { FoQueryParentNode } from "foquery";
-import { FoQueryContext, FoQueryContextProps } from "./foquery-context";
+import { FoQueryContext, FoQueryContextProps } from "./foquery-context.js";
 
 export interface FoQueryParentProps {
   name: string;
@@ -18,16 +18,14 @@ export interface FoQueryParentProps {
 export function FoQueryParent({ name, focus, arbiter, children }: FoQueryParentProps) {
   const parentContext = useContext(FoQueryContext);
 
-  const coreNodeRef = useRef<FoQueryParentNode | null>(null);
+  // A node belongs to one XML document. Mutable props are updated in place below.
+  const root = parentContext?.root;
+  const coreNode = useMemo(
+    () => root && new FoQueryParentNode(name, root, { focus, arbiter }),
+    [root],
+  );
 
-  if (!coreNodeRef.current && parentContext) {
-    coreNodeRef.current = new FoQueryParentNode(name, parentContext.root, { focus, arbiter });
-  }
-
-  const coreNode = coreNodeRef.current;
-
-  // Attach to parent on mount, detach on unmount.
-  // useLayoutEffect ensures the XML tree is built before children render effects run.
+  // Attach before ancestor layout effects run.
   useLayoutEffect(() => {
     if (!coreNode || !parentContext) return;
 
@@ -42,8 +40,7 @@ export function FoQueryParent({ name, focus, arbiter, children }: FoQueryParentP
   useLayoutEffect(() => {
     if (!coreNode) return;
 
-    coreNode.rename(name);
-    updateMatchingOptions(coreNode.node, focus, arbiter, parentContext);
+    updateMatchingOptions(coreNode, name, focus, arbiter, parentContext);
   }, [coreNode, name, focus, arbiter, parentContext]);
 
   const contextProps = useMemo<FoQueryContextProps | undefined>(() => {
@@ -65,17 +62,20 @@ export function FoQueryParent({ name, focus, arbiter, children }: FoQueryParentP
 }
 
 /**
- * @internal Pending requests re-match on tree notifications, so a changed focus xpath notifies.
- * Arbiters are often inline functions; they are picked up by the next match.
+ * @internal A rename notifies synchronously. Install the new options first so pending
+ * requests never see the new name with the old focus path or arbiter.
  */
 export function updateMatchingOptions(
-  node: Types.ParentNode,
+  coreNode: FoQueryParentNode,
+  name: string,
   focus: string | undefined,
   arbiter: ((candidates: Types.XmlElement[]) => Types.XmlElement) | undefined,
   context: FoQueryContextProps | undefined,
 ): void {
+  const { node } = coreNode;
+  const focusChanged = node.focus !== focus;
   node.arbiter = arbiter;
-  if (node.focus === focus) return;
   node.focus = focus;
-  context?.notify(node);
+  if (node.name !== name) coreNode.rename(name);
+  else if (focusChanged) context?.notify(node);
 }

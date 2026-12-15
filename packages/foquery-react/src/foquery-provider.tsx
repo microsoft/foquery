@@ -3,9 +3,7 @@
  * Licensed under the MIT License.
  */
 import * as React from "react";
-import { useRef, useMemo } from "react";
-import { FoQueryRootNode } from "foquery";
-import { FoQueryContext, FoQueryContextProps } from "./foquery-context";
+import { FoQueryContext, useFoQueryRoot } from "./foquery-context.js";
 
 export interface FoQueryProviderProps {
   window: Window & typeof globalThis;
@@ -15,28 +13,7 @@ export interface FoQueryProviderProps {
 }
 
 export function FoQueryProvider({ window: win, rootName, children }: FoQueryProviderProps) {
-  const rootNodeRef = useRef<FoQueryRootNode | null>(null);
-
-  if (!rootNodeRef.current) {
-    rootNodeRef.current = new FoQueryRootNode(win, rootName);
-  }
-
-  const rootNode = rootNodeRef.current;
-  const root = rootNode.root;
-
-  const contextProps = useMemo<FoQueryContextProps>(
-    () => ({
-      root,
-      node: root,
-      appendParent: (child) => rootNode.appendParent(child),
-      appendLeaf: (leaf, element) => rootNode.appendLeaf(leaf, element),
-      query: (xpath) => rootNode.query(xpath),
-      requestFocus: (xpath, options) => rootNode.requestFocus(xpath, options),
-      subscribe: root.subscribe,
-      notify: root.notify,
-    }),
-    [root, rootNode],
-  );
+  const { contextProps } = useFoQueryRoot(win, rootName);
 
   return <FoQueryContext.Provider value={contextProps}>{children}</FoQueryContext.Provider>;
 }

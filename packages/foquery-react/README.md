@@ -8,7 +8,7 @@ Compatible with React 17+ and React Concurrent Mode (StrictMode safe).
 
 ### FoQueryProvider
 
-Root provider. Creates the `FoQueryRootNode` and provides context to the tree.
+Root provider. Creates the `FoQueryRootNode` and provides context to the tree. Changing `window` or `rootName` creates a new root and re-registers the mounted subtree. Replacing or unmounting the provider cancels pending requests on its old root.
 
 ```tsx
 <FoQueryProvider window={window} rootName="Root">
@@ -108,6 +108,8 @@ function ChildFrameApp() {
   );
 }
 ```
+
+`iframeRef` is re-read after every render of `FoQueryIFrameParent`: when the iframe element mounts later, is replaced (for example, by a `key` change), or unmounts, the iframe node is recreated or removed accordingly. A ref doesn't trigger renders, so the iframe should be rendered by a component that re-renders `FoQueryIFrameParent` when the iframe changes (for example, as its child).
 
 The parent can focus into the iframe with `//message/CardInIframe//Card/DefaultFocusable`. Requests made inside the child frame are posted upward to the owning FoQuery app root and routed back down without exposing the parent tree to the child.
 

@@ -6,10 +6,56 @@ import { describe, it, expect } from "vitest";
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
+import { RequestStatus } from "foquery";
 import { FoQueryProvider } from "./foquery-provider";
+import { FoQueryParent } from "./foquery-parent";
+import { useFoQuery } from "./use-foquery";
 import { FoQueryContext, FoQueryContextProps } from "./foquery-context";
 
 describe("FoQueryProvider", () => {
+  it("moves an existing subtree to the new root without remounting the DOM", () => {
+    let context: FoQueryContextProps | undefined;
+    function Child() {
+      const ref = useFoQuery<HTMLButtonElement>(["Item"]);
+      return <button ref={ref}>item</button>;
+    }
+    function Tree() {
+      context = React.useContext(FoQueryContext);
+      return (
+        <FoQueryParent name="Panel">
+          <Child />
+        </FoQueryParent>
+      );
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const render = (rootName: string) =>
+      flushSync(() =>
+        root.render(
+          <FoQueryProvider window={window} rootName={rootName}>
+            <Tree />
+          </FoQueryProvider>,
+        ),
+      );
+    try {
+      render("First");
+      const previous = context!;
+      const pending = previous.requestFocus("//Missing", { timeout: 500 });
+      const button = container.firstElementChild;
+      render("Second");
+      expect(pending.status).toBe(RequestStatus.Canceled);
+      expect(context!.query("/Second/Panel/Item")[0]?.foQueryLeafNode?.element.deref()).toBe(
+        button,
+      );
+      expect(previous.query("./*")).toHaveLength(0);
+      const current = context;
+      render("Second");
+      expect(context).toBe(current);
+    } finally {
+      root.unmount();
+    }
+  });
+
   it("provides context to children", () => {
     let contextValue: FoQueryContextProps | undefined;
 

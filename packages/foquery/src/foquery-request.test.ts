@@ -289,6 +289,52 @@ describe("FoQueryRequest", () => {
     document.body.removeChild(el);
   });
 
+  it("never focuses an arbiter's stale selection from an earlier query", async () => {
+    let remembered: Types.XmlElement | undefined;
+    const root = new FoQueryRootNode(window, "Root", {
+      arbiter: (choices) => (remembered ??= choices[0]),
+    });
+    const old = document.createElement("button");
+    const current = document.createElement("button");
+    document.body.append(old, current);
+    try {
+      for (const name of ["Old", "Current"]) {
+        root.appendLeaf(new FoQueryLeafNode([name], root.root), name === "Old" ? old : current);
+        root.appendLeaf(new FoQueryLeafNode([name], root.root), document.createElement("button"));
+      }
+      await root.requestFocus("//Old").promise;
+      const request = root.requestFocus("//Current", { timeout: 500 });
+      await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+      expect(document.activeElement).toBe(current);
+    } finally {
+      old.remove();
+      current.remove();
+    }
+  });
+
+  it("keeps fallbacks when an arbiter destructively narrows its input", async () => {
+    const root = new FoQueryRootNode(window, "Root", {
+      arbiter: (choices) => {
+        choices.length = 1;
+        return choices[0];
+      },
+    });
+    const blocked = new FoQueryLeafNode(["Item"], root.root);
+    blocked.registerCheck(() => false);
+    const button = document.createElement("button");
+    document.body.append(button);
+    root.appendLeaf(blocked, document.createElement("button"));
+    root.appendLeaf(new FoQueryLeafNode(["Item"], root.root), button);
+    try {
+      const request = root.requestFocus("//Item", { timeout: 500 });
+      await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+      expect(document.activeElement).toBe(button);
+      expect(request.diagnostics?.candidates).toHaveLength(2);
+    } finally {
+      button.remove();
+    }
+  });
+
   it("diagnostics shows all candidates and arbiter winner", async () => {
     const rootArbiter = vi.fn((candidates: Types.XmlElement[]) => candidates[1]);
     const rootNode = new FoQueryRootNode(window, "Root", { arbiter: rootArbiter });
@@ -391,6 +437,30 @@ describe("FoQueryRequest", () => {
   });
 
   // --- lastFocused sorting ---
+
+  it("preserves actual focus order when two leaves share a millisecond timestamp", async () => {
+    const root = new FoQueryRootNode(window);
+    const first = document.createElement("button");
+    const second = document.createElement("button");
+    document.body.append(first, second);
+    const a = new FoQueryLeafNode(["Item"], root.root);
+    const b = new FoQueryLeafNode(["Item"], root.root);
+    root.appendLeaf(a, first);
+    root.appendLeaf(b, second);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(500);
+    try {
+      first.focus();
+      second.focus();
+      second.blur();
+      expect(a.leaf.lastFocused).toBe(b.leaf.lastFocused);
+      await root.requestFocus("//Item").promise;
+      expect(document.activeElement).toBe(second);
+    } finally {
+      clock.mockRestore();
+      first.remove();
+      second.remove();
+    }
+  });
 
   it("picks the most recently focused candidate", async () => {
     const rootNode = new FoQueryRootNode(window);
@@ -737,6 +807,49 @@ describe("FoQueryRequest", () => {
   });
 
   // --- Progressive matching ---
+
+  it("evaluates partial paths once per burst, while checking the full path synchronously", async () => {
+    const root = new FoQueryRootNode(window);
+    const evaluate = vi.spyOn(root.root.xmlDoc, "evaluate");
+    const xpath = "//Panel/Section/Item";
+    vi.useFakeTimers();
+    const request = root.requestFocus(xpath);
+    try {
+      root.appendParent(new FoQueryParentNode("Panel", root.root));
+      for (let i = 0; i < 49; i++) root.appendParent(new FoQueryParentNode("Other", root.root));
+      expect(evaluate).toHaveBeenCalledTimes(51);
+      vi.advanceTimersByTime(25);
+      expect(evaluate).toHaveBeenCalledTimes(53);
+      expect(request.diagnostics?.events).toEqual([
+        expect.objectContaining({ type: "partial-match", xpath: "//Panel" }),
+      ]);
+    } finally {
+      request.cancel();
+      await request.promise;
+      evaluate.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops a scheduled partial match when a full match is waiting for checks", async () => {
+    const root = new FoQueryRootNode(window);
+    const panel = new FoQueryParentNode("Panel", root.root);
+    root.appendParent(panel);
+    root.registerCheck(() => false);
+    vi.useFakeTimers();
+    const request = root.requestFocus("//Panel/Item");
+    try {
+      panel.appendLeaf(new FoQueryLeafNode(["Item"], root.root), document.createElement("button"));
+      vi.advanceTimersByTime(30);
+      expect(request.diagnostics?.events.map((event) => event.type)).toEqual([
+        "matched-pending-checks",
+      ]);
+    } finally {
+      request.cancel();
+      await request.promise;
+      vi.useRealTimers();
+    }
+  });
 
   it("progressive: resolves immediately when full xpath matches", async () => {
     const rootNode = new FoQueryRootNode(window);
@@ -1476,6 +1589,90 @@ describe("FoQueryRequest", () => {
     document.body.removeChild(el);
   });
 
+  it("defers newly registered checks to the next attempt instead of revisiting a live set", async () => {
+    const root = new FoQueryRootNode(window);
+    const leaf = new FoQueryLeafNode(["Item"], root.root, () => true);
+    root.appendLeaf(leaf, document.createElement("button"));
+    const check = vi.fn(() => {
+      if (check.mock.calls.length === 1) {
+        unregister();
+        leaf.registerCheck(check);
+      }
+      return true;
+    });
+    const unregister = leaf.registerCheck(check);
+    await root.requestFocus("//Item").promise;
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it("polls a leaf only once per tick even when several aliases match", async () => {
+    const root = new FoQueryRootNode(window);
+    const leaf = new FoQueryLeafNode(["Item", "Selected", "Default"], root.root);
+    const check = vi.fn(() => false);
+    leaf.registerCheck(check);
+    root.appendLeaf(leaf, document.createElement("button"));
+    vi.useFakeTimers();
+    const request = root.requestFocus("./*");
+    try {
+      vi.advanceTimersByTime(100);
+      expect(check).toHaveBeenCalledTimes(3);
+      expect(request.diagnostics?.candidates).toHaveLength(3);
+    } finally {
+      request.cancel();
+      await request.promise;
+      vi.useRealTimers();
+    }
+  });
+
+  it("runs checks only for candidates actually tried, not to populate diagnostics", async () => {
+    const root = new FoQueryRootNode(window);
+    const check = vi.fn(() => false);
+    root.registerCheck(check);
+    for (let i = 0; i < 100; i++) {
+      root.appendLeaf(
+        new FoQueryLeafNode([`Item${i}`], root.root),
+        document.createElement("button"),
+      );
+    }
+    vi.useFakeTimers();
+    const request = root.requestFocus("./*");
+    try {
+      expect(check).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(50);
+      expect(check).toHaveBeenCalledTimes(101);
+      expect(request.diagnostics?.events).toHaveLength(100);
+    } finally {
+      request.cancel();
+      await request.promise;
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not starve a ready fallback during frequent unrelated tree mutations", async () => {
+    const root = new FoQueryRootNode(window);
+    const blocked = new FoQueryLeafNode(["Item"], root.root);
+    blocked.registerCheck(() => false);
+    const fallback = document.createElement("button");
+    document.body.append(fallback);
+    root.appendLeaf(blocked, document.createElement("button"));
+    root.appendLeaf(new FoQueryLeafNode(["Item"], root.root), fallback);
+    vi.useFakeTimers();
+    const request = root.requestFocus("//Item");
+    try {
+      for (let i = 0; i < 10; i++) {
+        vi.advanceTimersByTime(10);
+        root.appendParent(new FoQueryParentNode("Unrelated", root.root));
+      }
+      expect(request.status).toBe(RequestStatus.Succeeded);
+      expect(document.activeElement).toBe(fallback);
+    } finally {
+      request.cancel();
+      await request.promise;
+      vi.useRealTimers();
+      fallback.remove();
+    }
+  });
+
   it("polling with multiple candidates: first to pass check wins", async () => {
     const rootNode = new FoQueryRootNode(window);
     const main = new FoQueryParentNode("main", rootNode.root);
@@ -1514,7 +1711,7 @@ describe("FoQueryRequest", () => {
     document.body.removeChild(el2);
   });
 
-  it("tree mutation during polling cancels poll and re-evaluates", async () => {
+  it("tree mutation during polling re-evaluates the candidates", async () => {
     const rootNode = new FoQueryRootNode(window);
     const main = new FoQueryParentNode("main", rootNode.root);
     rootNode.appendParent(main);
@@ -1963,6 +2160,30 @@ describe("FoQueryRequest", () => {
     request.cancel();
   });
 
+  it("honors data-foquery-ignore across an open shadow boundary", async () => {
+    const root = new FoQueryRootNode(window);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const shadow = host.attachShadow({ mode: "open" });
+    const ignored = document.createElement("section");
+    ignored.setAttribute("data-foquery-ignore", "");
+    const button = document.createElement("button");
+    ignored.append(button);
+    shadow.append(ignored);
+    const request = root.requestFocus("//Missing");
+    try {
+      button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, composed: true }));
+      button.focus();
+      expect(request.status).toBe(RequestStatus.Waiting);
+      host.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      expect(request.diagnostics?.cancelReason).toBe("user-click");
+    } finally {
+      request.cancel();
+      await request.promise;
+      host.remove();
+    }
+  });
+
   it("ignores interaction inside [data-foquery-ignore] subtrees", async () => {
     const rootNode = new FoQueryRootNode(window);
     const ignored = document.createElement("div");
@@ -2056,6 +2277,46 @@ describe("FoQueryRequest", () => {
   });
 
   describe("focus verification", () => {
+    it("rematches instead of focusing a leaf removed by its own check", async () => {
+      const root = new FoQueryRootNode(window);
+      const stale = document.createElement("button");
+      const replacement = document.createElement("button");
+      document.body.append(stale, replacement);
+      const original = new FoQueryLeafNode(["Item"], root.root);
+      original.registerCheck(() => {
+        original.remove();
+        return true;
+      });
+      root.appendLeaf(original, stale);
+      const focus = vi.spyOn(stale, "focus");
+      try {
+        const request = root.requestFocus("//Item", { timeout: 1000 });
+        root.appendLeaf(new FoQueryLeafNode(["Item"], root.root), replacement);
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(focus).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(replacement);
+      } finally {
+        stale.remove();
+        replacement.remove();
+      }
+    });
+
+    it("does not re-enter a focus callback that updates the tree", async () => {
+      const root = new FoQueryRootNode(window);
+      const focus = vi.fn(() => {
+        if (focus.mock.calls.length === 1)
+          root.appendParent(new FoQueryParentNode("Extra", root.root));
+        return true;
+      });
+      root.appendLeaf(
+        new FoQueryLeafNode(["Item"], root.root, focus),
+        document.createElement("button"),
+      );
+      const request = root.requestFocus("//Item");
+      await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+      expect(focus).toHaveBeenCalledTimes(1);
+    });
+
     it("keeps waiting while the winner can't take focus and succeeds once it can", async () => {
       const rootNode = new FoQueryRootNode(window);
       const button = document.createElement("button");
@@ -2141,6 +2402,27 @@ describe("FoQueryRequest", () => {
       await expect(request.promise).resolves.toBe(RequestStatus.TimedOut);
     });
 
+    it("tracks verified focus when the browser emits no focusin, without synthesizing DOM events", async () => {
+      const root = new FoQueryRootNode(window);
+      const button = document.createElement("button");
+      document.body.append(button);
+      const leaf = new FoQueryLeafNode(["Item"], root.root);
+      root.appendLeaf(leaf, button);
+      const dispatch = vi.spyOn(button, "dispatchEvent");
+      const stop = (event: Event) => event.stopPropagation();
+      document.addEventListener("focusin", stop, true);
+      try {
+        const request = root.requestFocus("//Item", { timeout: 500 });
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(document.activeElement).toBe(button);
+        expect(root.query("//Item[@lastFocused]")).toHaveLength(1);
+        expect(dispatch).not.toHaveBeenCalled();
+      } finally {
+        document.removeEventListener("focusin", stop, true);
+        button.remove();
+      }
+    });
+
     it("accepts focus that lands inside the leaf element", async () => {
       const rootNode = new FoQueryRootNode(window);
       const container = document.createElement("div");
@@ -2176,6 +2458,225 @@ describe("FoQueryRequest", () => {
         expect(request.diagnostics!.cancelReason).toBe("user-click");
       } finally {
         div.remove();
+      }
+    });
+  });
+
+  describe("throwing user callbacks", () => {
+    it.each(["check", "focus"])(
+      "does not focus after a %s callback cancels its request",
+      async (stage) => {
+        const root = new FoQueryRootNode(window);
+        const button = document.createElement("button");
+        const focus = vi.spyOn(button, "focus");
+        const request = root.requestFocus("//Item", { timeout: 1000 });
+        const cancel = () => {
+          request.cancel();
+          return stage === "check";
+        };
+        const leaf = new FoQueryLeafNode(
+          ["Item"],
+          root.root,
+          stage === "focus" ? cancel : undefined,
+        );
+        if (stage === "check") leaf.registerCheck(cancel);
+        root.appendLeaf(leaf, button);
+
+        await expect(request.promise).resolves.toBe(RequestStatus.Canceled);
+        expect(focus).not.toHaveBeenCalled();
+      },
+    );
+
+    it("retries a custom element whose focus method throws during mount", async () => {
+      const root = new FoQueryRootNode(window);
+      const button = document.createElement("button");
+      document.body.appendChild(button);
+      vi.spyOn(button, "focus").mockImplementationOnce(() => {
+        throw new Error("not mounted yet");
+      });
+      const report = vi.spyOn(window, "reportError").mockImplementation(() => {});
+      try {
+        root.appendLeaf(new FoQueryLeafNode(["Item"], root.root), button);
+        const request = root.requestFocus("//Item", { timeout: 1000 });
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(document.activeElement).toBe(button);
+        expect(report).toHaveBeenCalledTimes(1);
+      } finally {
+        report.mockRestore();
+        button.remove();
+      }
+    });
+
+    function setUp(rootOptions?: { arbiter?: (c: Types.XmlElement[]) => Types.XmlElement }) {
+      const rootNode = new FoQueryRootNode(window, "Root", rootOptions);
+      const first = document.createElement("button");
+      const second = document.createElement("button");
+      document.body.append(first, second);
+      const firstLeaf = new FoQueryLeafNode(["Item"], rootNode.root);
+      const secondLeaf = new FoQueryLeafNode(["Item"], rootNode.root);
+      rootNode.appendLeaf(firstLeaf, first);
+      rootNode.appendLeaf(secondLeaf, second);
+      firstLeaf.leaf.lastFocused = 2;
+      secondLeaf.leaf.lastFocused = 1;
+      const reportErrorSpy = vi.spyOn(window, "reportError").mockImplementation(() => {});
+      return {
+        rootNode,
+        first,
+        second,
+        firstLeaf,
+        reportErrorSpy,
+        cleanUp: () => {
+          reportErrorSpy.mockRestore();
+          first.remove();
+          second.remove();
+        },
+      };
+    }
+
+    it("treats a throwing check as failing and reports it once", async () => {
+      const { rootNode, firstLeaf, second, reportErrorSpy, cleanUp } = setUp();
+      const error = new Error("check failed");
+      firstLeaf.registerCheck(() => {
+        throw error;
+      });
+
+      try {
+        const request = rootNode.requestFocus("//Item");
+        expect(request.status).toBe(RequestStatus.Waiting);
+        // Polling would retry the throwing check every tick.
+        await new Promise((resolve) => setTimeout(resolve, 120));
+
+        // The other candidate passes its checks, so polling focuses it.
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(document.activeElement).toBe(second);
+        expect(reportErrorSpy).toHaveBeenCalledTimes(1);
+        expect(reportErrorSpy).toHaveBeenCalledWith(error);
+      } finally {
+        cleanUp();
+      }
+    });
+
+    it("keeps polling a candidate whose check throws until it stops throwing", async () => {
+      const { rootNode, firstLeaf, first, second, reportErrorSpy, cleanUp } = setUp();
+      second.remove();
+      let ready = false;
+      firstLeaf.registerCheck(() => {
+        if (!ready) throw new Error("not ready");
+        return true;
+      });
+
+      try {
+        const request = rootNode.requestFocus("//Item", { timeout: 1000 });
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        expect(request.status).toBe(RequestStatus.Waiting);
+        ready = true;
+
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(document.activeElement).toBe(first);
+        expect(reportErrorSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        cleanUp();
+      }
+    });
+
+    it("falls back to the most recent candidate when the arbiter throws", async () => {
+      const error = new Error("arbiter failed");
+      const { rootNode, first, reportErrorSpy, cleanUp } = setUp({
+        arbiter: () => {
+          throw error;
+        },
+      });
+
+      try {
+        const request = rootNode.requestFocus("//Item");
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(document.activeElement).toBe(first);
+        expect(reportErrorSpy).toHaveBeenCalledWith(error);
+      } finally {
+        cleanUp();
+      }
+    });
+
+    it("falls back to a parent's most recent candidate when its arbiter throws", async () => {
+      const rootNode = new FoQueryRootNode(window);
+      const main = new FoQueryParentNode("main", rootNode.root, {
+        focus: "./*",
+        arbiter: () => {
+          throw new Error("arbiter failed");
+        },
+      });
+      rootNode.appendParent(main);
+      const first = document.createElement("button");
+      const second = document.createElement("button");
+      document.body.append(first, second);
+      main.appendLeaf(new FoQueryLeafNode(["A"], rootNode.root), first);
+      main.appendLeaf(new FoQueryLeafNode(["B"], rootNode.root), second);
+      const reportErrorSpy = vi.spyOn(window, "reportError").mockImplementation(() => {});
+
+      try {
+        const request = rootNode.requestFocus("//main");
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(document.activeElement).toBe(first);
+        expect(reportErrorSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        reportErrorSpy.mockRestore();
+        first.remove();
+        second.remove();
+      }
+    });
+
+    it("falls back to element.focus() when a leaf's focus callback throws", async () => {
+      const rootNode = new FoQueryRootNode(window);
+      const el = document.createElement("button");
+      document.body.appendChild(el);
+      const error = new Error("focus failed");
+      rootNode.appendLeaf(
+        new FoQueryLeafNode(["Item"], rootNode.root, () => {
+          throw error;
+        }),
+        el,
+      );
+      const reportErrorSpy = vi.spyOn(window, "reportError").mockImplementation(() => {});
+
+      try {
+        const request = rootNode.requestFocus("//Item");
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(document.activeElement).toBe(el);
+        expect(reportErrorSpy).toHaveBeenCalledWith(error);
+      } finally {
+        reportErrorSpy.mockRestore();
+        el.remove();
+      }
+    });
+
+    it("does not throw from requestFocus() or leave the request registered", async () => {
+      const rootNode = new FoQueryRootNode(window, "Root", {
+        arbiter: () => {
+          throw new Error("arbiter failed");
+        },
+      });
+      const el = document.createElement("button");
+      document.body.appendChild(el);
+      const leaf = new FoQueryLeafNode(["Item"], rootNode.root);
+      const other = new FoQueryLeafNode(["Item"], rootNode.root);
+      rootNode.appendLeaf(leaf, el);
+      rootNode.appendLeaf(other, document.createElement("button"));
+      leaf.leaf.lastFocused = 2;
+      const reportErrorSpy = vi.spyOn(window, "reportError").mockImplementation(() => {});
+
+      try {
+        let request: FoQueryRequest | undefined;
+        expect(() => {
+          request = rootNode.requestFocus("//Item");
+        }).not.toThrow();
+        await expect(request!.promise).resolves.toBe(RequestStatus.Succeeded);
+
+        // The coordinator isn't stuck on a half-started request.
+        const next = rootNode.requestFocus("//Item");
+        await expect(next.promise).resolves.toBe(RequestStatus.Succeeded);
+      } finally {
+        reportErrorSpy.mockRestore();
+        el.remove();
       }
     });
   });

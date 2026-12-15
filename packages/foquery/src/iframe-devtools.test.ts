@@ -105,6 +105,8 @@ describe("FoQuery iframe devtools bridge", () => {
       frameId: "card-frame",
     });
     rootNode.appendParent(frame);
+    const notifications = vi.fn();
+    const unsubscribe = rootNode.root.subscribe(notifications);
 
     dispatchFrameMessage(iframe, {
       source: FOQUERY_FRAME_MESSAGE_SOURCE,
@@ -140,6 +142,17 @@ describe("FoQuery iframe devtools bridge", () => {
       tag: "button",
       text: "Default target",
     });
+    expect(notifications).toHaveBeenCalledTimes(1);
+    notifications.mockClear();
+    dispatchFrameMessage(iframe, {
+      source: FOQUERY_FRAME_MESSAGE_SOURCE,
+      version: FOQUERY_FRAME_MESSAGE_VERSION,
+      type: "tree-state",
+      frameId: "card-frame",
+      snapshot: { type: "parent", name: "FrameRoot", children: [null] },
+    });
+    expect(notifications).not.toHaveBeenCalled();
+    unsubscribe();
 
     frame.remove();
     iframe.remove();
@@ -288,6 +301,38 @@ describe("FoQuery iframe devtools bridge", () => {
         expect.objectContaining({ type: "cancel-focus", requestId: requestMessage.requestId }),
         "*",
       );
+    } finally {
+      connection.dispose();
+      button.remove();
+    }
+  });
+
+  it("highlights without overwriting app styles and clears the highlight on disposal", () => {
+    const root = new FoQueryRootNode(window);
+    const button = createButton("Target");
+    root.appendLeaf(new FoQueryLeafNode(["Target"], root.root), button);
+    const connection = connectFoQueryChildFrameDevtools(root, {
+      parentOrigin: "*",
+      frameId: "child",
+    });
+    try {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: window.parent,
+          data: {
+            source: FOQUERY_FRAME_MESSAGE_SOURCE,
+            version: FOQUERY_FRAME_MESSAGE_VERSION,
+            type: "devtools-highlight",
+            frameId: "child",
+            xpath: "//Target",
+          },
+        }),
+      );
+      expect(getComputedStyle(button).outlineColor).toBe("rgb(56, 189, 248)");
+      expect(button.hasAttribute("style")).toBe(false);
+      button.style.outline = "1px solid red";
+      connection.dispose();
+      expect(getComputedStyle(button).outlineColor).toBe("rgb(255, 0, 0)");
     } finally {
       connection.dispose();
       button.remove();

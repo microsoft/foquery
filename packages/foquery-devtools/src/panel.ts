@@ -143,23 +143,21 @@ function activeElementExpression(globalName: string): string {
   })()`;
 }
 
+function highlightSnippet(): string {
+  return `
+    ${clearHighlightExpression()};
+    window["${HIGHLIGHT_KEY}"] = el.animate({
+      outline: "2px solid #38bdf8", outlineOffset: "2px", boxShadow: "0 0 0 4px rgba(56, 189, 248, 0.25)"
+    }, { duration: 0, fill: "forwards" });
+    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  `;
+}
+
 function highlightActiveElementExpression(): string {
   return `(function() {
     var el = document.activeElement;
     if (!el || el === document.body) return;
-    var highlightKey = "${HIGHLIGHT_KEY}";
-
-    var prev = window[highlightKey];
-    if (prev && prev.element && prev.element.removeAttribute) {
-      if (prev.hadStyle) prev.element.setAttribute("style", prev.savedStyle);
-      else prev.element.removeAttribute("style");
-    }
-
-    var hadStyle = el.hasAttribute("style");
-    var savedStyle = el.getAttribute("style") || "";
-    el.setAttribute("style", savedStyle + (savedStyle ? "; " : "") + "outline: 2px solid #38bdf8; outline-offset: 2px; box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.25);");
-    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    window[highlightKey] = { element: el, hadStyle: hadStyle, savedStyle: savedStyle };
+    ${highlightSnippet()}
   })()`;
 }
 
@@ -175,24 +173,13 @@ function highlightElementExpression(globalName: string, leafId: number): string 
     var inst = window[${JSON.stringify(globalName)}];
     if (!inst) return;
     var root = inst.root;
-    var highlightKey = "${HIGHLIGHT_KEY}";
     ${nodeIdSnippet()}
     ${findLeafByIdSnippet(globalName, leafId)}
     if (!targetLeaf) return;
     var el = targetLeaf.element.deref();
     if (!el) return;
 
-    var prev = window[highlightKey];
-    if (prev && prev.element && prev.element.removeAttribute) {
-      if (prev.hadStyle) prev.element.setAttribute("style", prev.savedStyle);
-      else prev.element.removeAttribute("style");
-    }
-
-    var hadStyle = el.hasAttribute("style");
-    var savedStyle = el.getAttribute("style") || "";
-    el.setAttribute("style", savedStyle + (savedStyle ? "; " : "") + "outline: 2px solid #38bdf8; outline-offset: 2px; box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.25);");
-    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    window[highlightKey] = { element: el, hadStyle: hadStyle, savedStyle: savedStyle };
+    ${highlightSnippet()}
   })()`;
 }
 
@@ -287,23 +274,12 @@ function highlightRemoteElementExpression(
     )};
     if (posted) return;
 
-    var highlightKey = "${HIGHLIGHT_KEY}";
     var el = (function() {
       ${remoteElementResolverSnippet(globalName, frameId, remoteXPath)}
     })();
     if (!el) return;
 
-    var prev = window[highlightKey];
-    if (prev && prev.element && prev.element.removeAttribute) {
-      if (prev.hadStyle) prev.element.setAttribute("style", prev.savedStyle);
-      else prev.element.removeAttribute("style");
-    }
-
-    var hadStyle = el.hasAttribute("style");
-    var savedStyle = el.getAttribute("style") || "";
-    el.setAttribute("style", savedStyle + (savedStyle ? "; " : "") + "outline: 2px solid #38bdf8; outline-offset: 2px; box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.25);");
-    el.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    window[highlightKey] = { element: el, hadStyle: hadStyle, savedStyle: savedStyle };
+    ${highlightSnippet()}
   })()`;
 }
 
@@ -327,10 +303,7 @@ function clearHighlightExpression(): string {
   return `(function() {
     var highlightKey = "${HIGHLIGHT_KEY}";
     var prev = window[highlightKey];
-    if (prev && prev.element && prev.element.removeAttribute) {
-      if (prev.hadStyle) prev.element.setAttribute("style", prev.savedStyle);
-      else prev.element.removeAttribute("style");
-    }
+    if (prev && prev.cancel) prev.cancel();
     window[highlightKey] = null;
   })()`;
 }
@@ -720,11 +693,12 @@ function createDiagSection(title: string): HTMLElement {
 
 // --- Active element ---
 
-async function refreshActiveElement(): Promise<void> {
+async function refreshActiveElement(generation: number): Promise<void> {
   try {
     const info = (await evalInPage(
       activeElementExpression(globalNameInput.value),
     )) as ActiveElementInfo | null;
+    if (generation !== treeGeneration) return;
     currentActiveElementInfo = info;
     if (info) {
       let html = `<${info.tag}`;
@@ -737,6 +711,7 @@ async function refreshActiveElement(): Promise<void> {
       activeElementEl.textContent = "<body>";
     }
   } catch {
+    if (generation !== treeGeneration) return;
     currentActiveElementInfo = null;
     activeElementEl.textContent = "—";
   }
@@ -747,6 +722,33 @@ async function refreshActiveElement(): Promise<void> {
 // Evals resolve asynchronously; these counters drop responses superseded by newer calls.
 let treeGeneration = 0;
 let queryGeneration = 0;
+
+function clearQuery(): void {
+  queryGeneration++;
+  if (queryDebounceTimer) clearTimeout(queryDebounceTimer);
+  queryDebounceTimer = null;
+  xpathStatusEl.className = "";
+  xpathInput.className = "";
+  xpathResults.textContent = "";
+  lastQueryMatchKeys.clear();
+  lastQueryValid = false;
+  focusBtn.disabled = true;
+  applyHighlights();
+}
+
+function clearRoot(): void {
+  treeGeneration++;
+  statusEl.className = "";
+  treeEl.textContent = "";
+  diagnosticsEl.textContent = "";
+  currentActiveElementInfo = null;
+  activeElementEl.textContent = "—";
+  selectedParentId = null;
+  selectedParentName = null;
+  updateContextLabel();
+  renderParentInfo(null);
+  clearQuery();
+}
 
 async function refreshTree(): Promise<void> {
   const globalName = globalNameInput.value;
@@ -761,7 +763,7 @@ async function refreshTree(): Promise<void> {
       applyHighlights();
 
       // Re-run query to reflect tree changes
-      if (xpathInput.value.trim()) {
+      if (xpathInput.value.trim() && !queryDebounceTimer) {
         void runQuery();
       }
 
@@ -777,44 +779,39 @@ async function refreshTree(): Promise<void> {
         }
       }
     } else {
-      statusEl.className = "";
+      clearRoot();
       treeEl.innerHTML = '<span style="color:#808080">No FoQuery root found</span>';
+      return;
     }
   } catch {
     if (generation !== treeGeneration) return;
-    statusEl.className = "";
+    clearRoot();
     treeEl.innerHTML = '<span style="color:#f44747">Error connecting</span>';
+    return;
   }
-  await refreshActiveElement();
-  await checkActiveRequest();
+  await Promise.all([refreshActiveElement(generation), checkActiveRequest(generation)]);
 }
 
-async function checkActiveRequest(): Promise<void> {
+async function checkActiveRequest(generation: number): Promise<void> {
   const globalName = globalNameInput.value;
   try {
     const diag = (await evalInPage(
       activeRequestExpression(globalName),
     )) as DiagnosticsResult | null;
-    if (diag) renderDiagnostics(diag);
+    if (generation === treeGeneration && diag) renderDiagnostics(diag);
   } catch {
     // No active request or error — ignore
   }
 }
 
-async function runQuery(): Promise<void> {
+async function runQuery(): Promise<boolean> {
   const globalName = globalNameInput.value;
   const xpath = xpathInput.value.trim();
   const generation = ++queryGeneration;
 
-  if (!xpath) {
-    xpathStatusEl.className = "";
-    xpathInput.className = "";
-    xpathResults.textContent = "";
-    lastQueryMatchKeys = new Set();
-    lastQueryValid = false;
-    focusBtn.disabled = true;
-    applyHighlights();
-    return;
+  if (!xpath || !statusEl.classList.contains("connected")) {
+    clearQuery();
+    return false;
   }
 
   try {
@@ -831,7 +828,7 @@ async function runQuery(): Promise<void> {
         remoteXPath?: string;
       }[];
     };
-    if (generation !== queryGeneration) return;
+    if (generation !== queryGeneration) return false;
 
     if (response.error) {
       xpathStatusEl.className = "invalid";
@@ -851,7 +848,7 @@ async function runQuery(): Promise<void> {
     }
     applyHighlights();
   } catch {
-    if (generation !== queryGeneration) return;
+    if (generation !== queryGeneration) return false;
     xpathStatusEl.className = "invalid";
     xpathInput.className = "invalid";
     xpathResults.textContent = "error";
@@ -860,21 +857,30 @@ async function runQuery(): Promise<void> {
     focusBtn.disabled = true;
     applyHighlights();
   }
+  return lastQueryValid;
 }
 
 async function runFocus(): Promise<void> {
   const globalName = globalNameInput.value;
   const xpath = xpathInput.value.trim();
-  if (!xpath || !lastQueryValid) return;
+  if (!xpath) return;
+  if (!lastQueryValid) {
+    if (queryDebounceTimer) clearTimeout(queryDebounceTimer);
+    queryDebounceTimer = null;
+    if (!(await runQuery())) return;
+  }
 
+  const generation = ++treeGeneration;
   try {
     const diag = (await evalInPage(
       focusExpression(globalName, xpath, selectedParentId),
     )) as DiagnosticsResult | null;
+    if (generation !== treeGeneration) return;
     if (diag) renderDiagnostics(diag);
 
     await refreshTree();
   } catch {
+    if (generation !== treeGeneration) return;
     diagnosticsEl.innerHTML = '<span style="color:#f44747">Focus failed</span>';
   }
 }
@@ -892,7 +898,13 @@ function disconnect(): void {
     clearInterval(pollInterval);
     pollInterval = null;
   }
+  treeGeneration++;
+  queryGeneration++;
+  if (queryDebounceTimer) clearTimeout(queryDebounceTimer);
+  queryDebounceTimer = null;
   statusEl.className = "";
+  lastQueryValid = false;
+  focusBtn.disabled = true;
 }
 
 // --- Event listeners ---
@@ -907,9 +919,15 @@ connectBtn.addEventListener("click", () => {
   }
 });
 
+globalNameInput.addEventListener("input", () => {
+  clearRoot();
+  if (pollInterval) void refreshTree();
+});
+
 xpathInput.addEventListener("input", () => {
-  if (queryDebounceTimer) clearTimeout(queryDebounceTimer);
+  clearQuery();
   queryDebounceTimer = setTimeout(() => {
+    queryDebounceTimer = null;
     void runQuery();
   }, 150);
 });

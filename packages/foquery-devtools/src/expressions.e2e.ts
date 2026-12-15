@@ -76,7 +76,7 @@ test.describe("devtools expressions", () => {
     expect(query).toBe(target);
   });
 
-  test("only replays focusin for the winner of a request that succeeded", () => {
+  test("focusing and polling diagnostics never replay application focus events", () => {
     const dispatched: string[] = [];
     const leafElement = (name: string) => ({
       foQueryLeafNode: {
@@ -86,23 +86,45 @@ test.describe("devtools expressions", () => {
     });
     const run = (status: number) => {
       const winner = leafElement(`status-${status}`);
-      const win: Record<string, unknown> = {
-        foquery: { root: {} },
-        __FOQUERY_ACTIVE_REQUEST__: {
-          status,
-          diagnostics: { matchedElements: [winner], candidates: [winner], winner, events: [] },
-        },
+      const root = {};
+      const request = {
+        _root: root,
+        status,
+        diagnostics: { matchedElements: [winner], candidates: [winner], winner, events: [] },
       };
-      new Function("window", "FocusEvent", `return ${activeRequestExpression("foquery")}`)(
-        win,
-        class {},
-      );
+      const win = {
+        foquery: { root, requestFocus: () => request },
+        __FOQUERY_ACTIVE_REQUEST__: request,
+      };
+      for (const expression of [
+        focusExpression("foquery", "//Item", null),
+        activeRequestExpression("foquery"),
+      ]) {
+        const result = new Function("window", "FocusEvent", `return ${expression}`)(win, class {});
+        expect(result.winner.name).toBe(`status-${status}`);
+      }
     };
 
-    // Waiting (1), canceled (3), timed out (4) and no candidates (5) never moved focus.
     [1, 3, 4, 5, 2].forEach(run);
 
-    expect(dispatched).toEqual(["status-2"]);
+    expect(dispatched).toEqual([]);
+  });
+
+  test("only reports a request belonging to the selected root", () => {
+    const root = {};
+    const win = {
+      first: { root },
+      second: { root: {} },
+      __FOQUERY_ACTIVE_REQUEST__: {
+        _root: root,
+        status: 1,
+        diagnostics: { matchedElements: [], candidates: [], events: [], xpath: "//Item" },
+      },
+    };
+    const read = (name: string) =>
+      new Function("window", `return ${activeRequestExpression(name)}`)(win);
+    expect(read("first")).toMatchObject({ xpath: "//Item" });
+    expect(read("second")).toBeNull();
   });
 
   test("focuses relative to the root when the root itself is the selected context", () => {

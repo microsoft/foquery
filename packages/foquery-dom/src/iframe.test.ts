@@ -8,6 +8,21 @@ import { FoQueryDOMRoot } from "./foquery-dom-root";
 import { appendIFrameParent } from "./iframe";
 
 describe("foquery-dom iframe support", () => {
+  it("disconnects iframe parents when the DOM root is disposed", () => {
+    const container = document.createElement("div");
+    const iframe = document.createElement("iframe");
+    container.append(iframe);
+    const root = new FoQueryDOMRoot(container);
+    const frame = appendIFrameParent(root, iframe, "Frame", { targetOrigin: "*" });
+    try {
+      root.dispose();
+      expect(frame.node.iframeDelegateFocus).toBeUndefined();
+      expect(iframe.hasAttribute("data-foquery-iframe-parent")).toBe(false);
+    } finally {
+      frame.remove();
+    }
+  });
+
   it("appends an iframe-backed parent and imports child tree state", () => {
     const container = document.createElement("div");
     const iframe = document.createElement("iframe");

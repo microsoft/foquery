@@ -130,7 +130,49 @@ describe("useFoQuery", () => {
     container.remove();
   });
 
-  it("tracks lastFocused on focus events", async () => {
+  it("propagates autoFocus through parents mounted after the leaf", () => {
+    let context: FoQueryContextProps | undefined;
+    function App() {
+      context = React.useContext(FoQueryContext);
+      return (
+        <FoQueryParent name="Outer">
+          <FoQueryParent name="Inner">
+            <Leaf />
+          </FoQueryParent>
+        </FoQueryParent>
+      );
+    }
+    function Leaf() {
+      const ref = useFoQuery<HTMLButtonElement>(["Item"]);
+      return (
+        <button autoFocus ref={ref}>
+          item
+        </button>
+      );
+    }
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      flushSync(() =>
+        root.render(
+          <FoQueryProvider window={window}>
+            <App />
+          </FoQueryProvider>,
+        ),
+      );
+      expect(document.activeElement).toBe(container.firstElementChild);
+      expect(
+        context!.query("//Outer[@lastFocused]/Inner[@lastFocused]/Item[@lastFocused]"),
+      ).toHaveLength(1);
+      expect(context!.root.lastFocused).toBeDefined();
+    } finally {
+      root.unmount();
+      container.remove();
+    }
+  });
+
+  it("tracks lastFocused on focus events", () => {
     let rootContext: FoQueryContextProps | undefined;
 
     function RootCapture({ children }: { children: React.ReactNode }) {
@@ -158,9 +200,6 @@ describe("useFoQuery", () => {
         </FoQueryProvider>,
       );
     });
-
-    // Wait for the setTimeout(0) focus check in the hook
-    await new Promise((r) => setTimeout(r, 10));
 
     const results = rootContext!.query("//main/SelectedItem");
     const xmlEl = results[0];
@@ -407,7 +446,7 @@ describe("useFoQuery", () => {
   it("renames on changed names and does not notify for inline arrays with equal names", () => {
     let ctx: FoQueryContextProps | undefined;
 
-    function Leaf({ names }: { names: string[] }) {
+    function Leaf({ names }: { names: readonly string[] }) {
       const ref = useFoQuery<HTMLButtonElement>(names);
       return <button ref={ref}>Leaf</button>;
     }

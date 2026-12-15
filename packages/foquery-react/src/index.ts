@@ -2,8 +2,8 @@
  * Copyright (c) Microsoft Corporation. All rights reserved.
  * Licensed under the MIT License.
  */
-export { FoQueryProvider } from "./foquery-provider";
-export { FoQueryParent } from "./foquery-parent";
-export { useFoQuery } from "./use-foquery";
-export { FoQueryContext } from "./foquery-context";
-export type { FoQueryContextProps } from "./foquery-context";
+export { FoQueryProvider } from "./foquery-provider.js";
+export { FoQueryParent } from "./foquery-parent.js";
+export { useFoQuery } from "./use-foquery.js";
+export { FoQueryContext } from "./foquery-context.js";
+export type { FoQueryContextProps } from "./foquery-context.js";

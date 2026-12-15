@@ -2,11 +2,12 @@
  * Copyright (c) Microsoft Corporation. All rights reserved.
  * Licensed under the MIT License.
  */
-import * as Types from "./types";
-import { FoQueryParentNode } from "./foquery-parent-node";
-import { FoQueryLeafNode } from "./foquery-leaf-node";
-import { FoQueryRequest } from "./foquery-request";
-import { evaluateXPath } from "./xpath-eval";
+import * as Types from "./types.js";
+import { FoQueryParentNode } from "./foquery-parent-node.js";
+import { FoQueryLeafNode } from "./foquery-leaf-node.js";
+import { FoQueryRequest, cancelRootRequests } from "./foquery-request.js";
+import { evaluateXPath } from "./xpath-eval.js";
+import { reportError } from "./report-error.js";
 
 export class FoQueryRootNode implements Types.FoQueryRootNode {
   private _subscriptions: Set<
@@ -20,6 +21,8 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
     rootName: string = "Root",
     options?: {
       arbiter?: (candidates: Types.XmlElement[]) => Types.XmlElement;
+      /** Only used by the development export. */
+      devtools?: boolean | string;
     },
   ) {
     const arbiter = options?.arbiter;
@@ -50,13 +53,16 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
       notify: (parentOrLeaf: Types.ParentNode | Types.LeafNode, removed?: boolean) => {
         // A throwing subscriber (e.g. a request running a user arbiter or focus callback) must
         // not starve the others or break the tree mutation that triggered the notification.
-        this._subscriptions.forEach((callback) => {
+        if (!this._subscriptions.size) return;
+        // Iterating a live Set would revisit a subscriber that re-subscribes itself.
+        for (const callback of [...this._subscriptions]) {
+          if (!this._subscriptions.has(callback)) continue;
           try {
             callback(parentOrLeaf, removed);
           } catch (error) {
             reportError(win, error);
           }
-        });
+        }
       },
 
       requestFocus: (xpath: string, requestOptions?: Types.RequestFocusOptions) =>
@@ -65,7 +71,7 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
   }
 
   public dispose(): void {
-    // Reserved for subclasses that own disposable resources.
+    cancelRootRequests(this.root);
   }
 
   public appendParent(child: FoQueryParentNode): void {
@@ -90,15 +96,5 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
     return () => {
       this.root.checkCallbacks.delete(callback);
     };
-  }
-}
-
-function reportError(win: Window & typeof globalThis, error: unknown): void {
-  if (typeof win.reportError === "function") {
-    win.reportError(error);
-  } else {
-    setTimeout(() => {
-      throw error;
-    }, 0);
   }
 }

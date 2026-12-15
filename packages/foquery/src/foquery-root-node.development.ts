@@ -2,9 +2,9 @@
  * Copyright (c) Microsoft Corporation. All rights reserved.
  * Licensed under the MIT License.
  */
-import * as Types from "./types";
-import { FoQueryRootNode as BaseFoQueryRootNode } from "./foquery-root-node";
-import { enableFoQueryDevtools, type FoQueryDevtoolsOption } from "./devtools";
+import * as Types from "./types.js";
+import { FoQueryRootNode as BaseFoQueryRootNode } from "./foquery-root-node.js";
+import { enableFoQueryDevtools, type FoQueryDevtoolsOption } from "./devtools.js";
 
 export class FoQueryRootNode extends BaseFoQueryRootNode {
   private _disableDevtools: (() => void) | undefined;

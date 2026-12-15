@@ -162,7 +162,7 @@ function leafFrameScript(): string {
 
       if (message.source === "foquery" && message.version === 1 && message.frameId === frameId) {
         if (message.type === "delegate-focus") {
-          if (message.xpath === "//Card/DefaultFocusable") {
+          if (message.xpath === "/*/Card/DefaultFocusable") {
             button.focus();
             send({ type: "focus-result", requestId: message.requestId, status: 2 });
           } else {
@@ -271,9 +271,9 @@ function primaryFrameScript(): string {
     };
 
     const toNestedXPath = (xpath) => {
-      const prefix = "//Card/NestedArea/NestedCardInIframe";
+      const prefix = "/*/Card/NestedArea/NestedCardInIframe";
       if (!xpath.startsWith(prefix)) return undefined;
-      return "//" + xpath.slice(prefix.length).replace(/^\\/+/, "");
+      return "/*/" + xpath.slice(prefix.length).replace(/^\\/+/, "");
     };
 
     const delegateToNested = (topRequestId, xpath, options) => {
@@ -335,7 +335,7 @@ function primaryFrameScript(): string {
 
       if (message.source === "foquery" && message.version === 1 && message.frameId === frameId) {
         if (message.type === "delegate-focus") {
-          if (message.xpath === "//Card/DefaultFocusable") {
+          if (message.xpath === "/*/Card/DefaultFocusable") {
             button.focus();
             send({ type: "focus-result", requestId: message.requestId, status: 2 });
           } else if (!delegateToNested(message.requestId, message.xpath, message.options)) {
@@ -458,9 +458,9 @@ function nestedFrameScript(): string {
     };
 
     const toLevelThreeXPath = (xpath) => {
-      const prefix = "//NestedCard/LevelThreeFrame";
+      const prefix = "/*/NestedCard/LevelThreeFrame";
       if (!xpath.startsWith(prefix)) return undefined;
-      return "//" + xpath.slice(prefix.length).replace(/^\\/+/, "");
+      return "/*/" + xpath.slice(prefix.length).replace(/^\\/+/, "");
     };
 
     const delegateToLevelThree = (parentRequestId, xpath, options) => {
@@ -517,7 +517,7 @@ function nestedFrameScript(): string {
 
       if (message.source === "foquery" && message.version === 1 && message.frameId === frameId) {
         if (message.type === "delegate-focus") {
-          if (message.xpath === "//NestedCard/DeepFocusable") {
+          if (message.xpath === "/*/NestedCard/DeepFocusable") {
             button.focus();
             send({ type: "focus-result", requestId: message.requestId, status: 2 });
           } else if (!delegateToLevelThree(message.requestId, message.xpath, message.options)) {
@@ -621,7 +621,7 @@ function levelThreeFrameScript(): string {
 
       if (message.source === "foquery" && message.version === 1 && message.frameId === frameId) {
         if (message.type === "delegate-focus") {
-          if (message.xpath === "//LevelThreeCard/DeepestFocusable") {
+          if (message.xpath === "/*/LevelThreeCard/DeepestFocusable") {
             button.focus();
             send({ type: "focus-result", requestId: message.requestId, status: 2 });
           } else {

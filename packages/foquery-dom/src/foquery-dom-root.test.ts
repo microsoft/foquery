@@ -3,9 +3,49 @@
  * Licensed under the MIT License.
  */
 import { describe, it, expect } from "vitest";
+import { RequestStatus } from "foquery";
 import { FoQueryDOMRoot } from "./foquery-dom-root";
 
 describe("FoQueryDOMRoot", () => {
+  it("observes removals in a same-origin iframe's document", async () => {
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    const root = new FoQueryDOMRoot(doc.body);
+    try {
+      const button = doc.createElement("button");
+      doc.body.appendChild(button);
+      root.appendLeaf(button, ["Item"]);
+      button.remove();
+      await Promise.resolve();
+      expect(root.query("//Item")).toHaveLength(0);
+    } finally {
+      root.dispose();
+      iframe.remove();
+    }
+  });
+
+  it("leaves another root's bindings intact when its container is moved out", async () => {
+    const outer = document.createElement("div");
+    const inner = document.createElement("div");
+    const section = document.createElement("section");
+    const button = document.createElement("button");
+    outer.append(inner);
+    inner.append(section);
+    section.append(button);
+    const outerRoot = new FoQueryDOMRoot(outer);
+    const innerRoot = new FoQueryDOMRoot(inner);
+    try {
+      innerRoot.appendParent(section, "Panel").appendLeaf(button, ["Item"]);
+      inner.remove();
+      await Promise.resolve();
+      expect(innerRoot.query("//Panel/Item")).toHaveLength(1);
+    } finally {
+      outerRoot.dispose();
+      innerRoot.dispose();
+    }
+  });
+
   it("creates a root node bound to a DOM element", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -34,6 +74,22 @@ describe("FoQueryDOMRoot", () => {
     container.remove();
   });
 
+  it("cancels pending focus on dispose without clearing a replacement root's marker", async () => {
+    const container = document.createElement("div");
+    const first = new FoQueryDOMRoot(container, "First");
+    const request = first.requestFocus("//Missing");
+    const second = new FoQueryDOMRoot(container, "Second");
+    try {
+      first.dispose();
+      expect(container.getAttribute("data-foquery-root")).toBe("Second");
+      expect(request.status).toBe(RequestStatus.Canceled);
+    } finally {
+      request.cancel();
+      await request.promise;
+      second.dispose();
+    }
+  });
+
   it("cleans up on dispose", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -44,6 +100,50 @@ describe("FoQueryDOMRoot", () => {
     expect(container.hasAttribute("data-foquery-root")).toBe(false);
 
     container.remove();
+  });
+
+  it("disposes live and just-removed bindings without touching a nested root", () => {
+    const container = document.createElement("div");
+    const section = document.createElement("section");
+    const button = document.createElement("button");
+    const inner = document.createElement("div");
+    const nestedButton = document.createElement("button");
+    container.append(section, inner);
+    section.append(button);
+    inner.append(nestedButton);
+    const root = new FoQueryDOMRoot(container);
+    const nested = new FoQueryDOMRoot(inner);
+    try {
+      const leaf = root.appendParent(section, "Panel").appendLeaf(button, ["Action"]);
+      nested.appendLeaf(nestedButton, ["Nested"]);
+      button.remove();
+      root.dispose();
+      button.dispatchEvent(new FocusEvent("focusin"));
+      expect(leaf.leaf.lastFocused).toBeUndefined();
+      expect(button.hasAttribute("data-foquery-leaf")).toBe(false);
+      expect(section.hasAttribute("data-foquery-parent")).toBe(false);
+      expect(root.query("./*")).toHaveLength(0);
+      expect(nested.query("./Nested")).toHaveLength(1);
+    } finally {
+      root.dispose();
+      nested.dispose();
+    }
+  });
+
+  it("detaches every registration when a reused element leaves the root", async () => {
+    const container = document.createElement("div");
+    const button = document.createElement("button");
+    container.append(button);
+    const root = new FoQueryDOMRoot(container);
+    try {
+      root.appendLeaf(button, ["First"]);
+      root.appendLeaf(button, ["Second"]);
+      button.remove();
+      await Promise.resolve();
+      expect(root.query("./*")).toHaveLength(0);
+    } finally {
+      root.dispose();
+    }
   });
 
   it("auto-removes leafs when their DOM element is removed", async () => {
@@ -150,6 +250,59 @@ describe("FoQueryDOMRoot", () => {
     } finally {
       domRoot.dispose();
       container.remove();
+    }
+  });
+
+  it("cleans the original tree when a moved subtree is rebound before observers run", async () => {
+    const from = document.createElement("div");
+    const to = document.createElement("div");
+    const section = document.createElement("section");
+    const button = document.createElement("button");
+    from.append(section);
+    section.append(button);
+    const first = new FoQueryDOMRoot(from);
+    const second = new FoQueryDOMRoot(to);
+    try {
+      const old = first.appendParent(section, "Old").appendLeaf(button, ["OldItem"]);
+      to.append(section);
+      second.appendParent(section, "New").appendLeaf(button, ["NewItem"]);
+      await Promise.resolve();
+      expect(first.query("./*")).toHaveLength(0);
+      expect(old.leaf.parent).toBeUndefined();
+      expect(second.query("./New/NewItem")).toHaveLength(1);
+      expect(button.getAttribute("data-foquery-leaf")).toBe("NewItem");
+    } finally {
+      first.dispose();
+      second.dispose();
+    }
+  });
+
+  it("does not let stale handles break automatic cleanup of reused elements", async () => {
+    const container = document.createElement("div");
+    const section = document.createElement("section");
+    const button = document.createElement("button");
+    container.append(section);
+    section.append(button);
+    const root = new FoQueryDOMRoot(container);
+    try {
+      const oldParent = root.appendParent(section, "Old");
+      const oldLeaf = oldParent.appendLeaf(button, ["OldItem"]);
+      section.remove();
+      await Promise.resolve();
+      container.append(section);
+      const current = root.appendParent(section, "New");
+      const names = ["NewItem"] as const;
+      const leaf = current.appendLeaf(button, names);
+      leaf.rename(["Action", "Action"]);
+      expect(button.getAttribute("data-foquery-leaf")).toBe("Action");
+      oldLeaf.remove();
+      oldParent.remove();
+      section.remove();
+      await Promise.resolve();
+      expect(root.query("//New")).toHaveLength(0);
+      expect(leaf.leaf.parent).toBeUndefined();
+    } finally {
+      root.dispose();
     }
   });
 

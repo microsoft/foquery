@@ -77,7 +77,7 @@ export interface FoQueryLeafNode {
   readonly leaf: LeafNode;
   readonly onFocusIn: () => void;
   registerCheck(callback: CheckCallback): () => void;
-  rename(names: string[]): void;
+  rename(names: readonly string[]): void;
   remove(): void;
 }
 

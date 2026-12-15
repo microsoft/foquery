@@ -8,6 +8,33 @@ import { FoQueryParentNode } from "./foquery-parent-node";
 import { FoQueryLeafNode } from "./foquery-leaf-node";
 
 describe("FoQueryParentNode", () => {
+  it("leaves a detached tree reusable after a rejected cyclic attachment", () => {
+    const root = new FoQueryRootNode(window);
+    const parent = new FoQueryParentNode("Parent", root.root);
+    const child = new FoQueryParentNode("Child", root.root);
+    parent.appendParent(child);
+
+    expect(() => child.appendParent(parent)).toThrow();
+    expect(parent.node.parent).toBeUndefined();
+    expect(child.node.children.size).toBe(0);
+    root.appendParent(parent);
+    expect(root.query("./Parent/Child")).toHaveLength(1);
+  });
+
+  it("rejects foreign nodes without changing their owning tree", () => {
+    const owner = new FoQueryRootNode(window);
+    const other = new FoQueryRootNode(window);
+    const parent = new FoQueryParentNode("Parent", owner.root);
+    const leaf = new FoQueryLeafNode(["Item"], owner.root);
+    const button = document.createElement("button");
+    expect(() => other.appendParent(parent)).toThrow(/root/i);
+    expect(() => other.appendLeaf(leaf, button)).toThrow(/root/i);
+    owner.appendParent(parent);
+    parent.appendLeaf(leaf, button);
+    expect(owner.query("./Parent/Item")).toHaveLength(1);
+    expect(other.query("./*")).toHaveLength(0);
+  });
+
   it("creates a parent node with correct XML element", () => {
     const rootNode = new FoQueryRootNode(window);
     const parent = new FoQueryParentNode("header", rootNode.root);

@@ -40,6 +40,40 @@ function scanXPath(
   }
 }
 
+/** Rebase location paths inside unions and leading groups, not predicates or function arguments. */
+export function mapXPathBranches(xpath: string, map: (path: string) => string): string {
+  let result = "";
+  let start = 0;
+  let groups = 0;
+  let afterGroup = false;
+  const append = (end: number) => {
+    const path = xpath.slice(start, end).trim();
+    // A predicate or step following a group applies to the already rebased result.
+    result += afterGroup || !path ? path : map(path);
+  };
+  scanXPath(xpath, (i, char, depth) => {
+    if (depth !== groups) return;
+    if (char === "(" && !afterGroup && !xpath.slice(start, i).trim()) {
+      groups++;
+      result += "(";
+    } else if (char === ")" && groups) {
+      append(i);
+      groups--;
+      result += ")";
+      afterGroup = true;
+    } else if (char === "|") {
+      append(i);
+      result += " | ";
+      afterGroup = false;
+    } else {
+      return;
+    }
+    start = i + 1;
+  });
+  append(xpath.length);
+  return result;
+}
+
 export function splitXPathExpressions(xpath: string): string[] {
   const result: string[] = [];
   let start = 0;

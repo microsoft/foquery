@@ -5,6 +5,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { FoQueryRootNode } from "./foquery-root-node";
 import { FoQueryLeafNode } from "./foquery-leaf-node";
+import { FoQueryParentNode } from "./foquery-parent-node";
 import { RequestStatus } from "./consts";
 
 describe("FoQueryRootNode", () => {
@@ -43,6 +44,20 @@ describe("FoQueryRootNode", () => {
     expect(callback).toHaveBeenCalledTimes(1);
   });
 
+  it("does not dispatch a mutation twice when a subscriber re-subscribes", () => {
+    const { root } = new FoQueryRootNode(window);
+    const listener = vi.fn(() => {
+      if (listener.mock.calls.length !== 1) return;
+      unsubscribe();
+      root.subscribe(listener);
+    });
+    const unsubscribe = root.subscribe(listener);
+    root.notify(root);
+    expect(listener).toHaveBeenCalledTimes(1);
+    root.notify(root);
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
   it("notify forwards removed flag to subscribers", () => {
     const rootNode = new FoQueryRootNode(window);
     const callback = vi.fn();
@@ -65,6 +80,31 @@ describe("FoQueryRootNode", () => {
 
     expect(cb1).toHaveBeenCalledTimes(1);
     expect(cb2).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels a queued parent request on disposal without canceling another root's work", async () => {
+    const root = new FoQueryRootNode(window);
+    const parent = new FoQueryParentNode("Panel", root.root);
+    root.appendParent(parent);
+    const other = new FoQueryRootNode(window);
+    const first = other.requestFocus("//Missing");
+    const queued = parent.requestFocus("./Item");
+    try {
+      root.dispose();
+      expect(queued.status).toBe(RequestStatus.Canceled);
+      await first.promise;
+      const next = other.requestFocus("//Other");
+      try {
+        root.dispose();
+        expect(next.status).toBe(RequestStatus.Waiting);
+      } finally {
+        next.cancel();
+        await next.promise;
+      }
+    } finally {
+      queued.cancel();
+      await queued.promise;
+    }
   });
 
   it("rootNode.requestFocus is a function", () => {

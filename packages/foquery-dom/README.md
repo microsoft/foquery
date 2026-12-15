@@ -12,7 +12,7 @@ Creates a root node bound to a container element. Derives the `window` reference
 const domRoot = new FoQueryDOMRoot(container, "Root");
 domRoot.query("//main/SelectedItem");
 domRoot.requestFocus("//main/SelectedItem");
-domRoot.dispose(); // cleanup observer and attributes
+domRoot.dispose(); // cancel pending focus requests and detach this root's bindings and observer
 ```
 
 The container element must be attached to a document with a window (throws if `ownerDocument.defaultView` is null).
@@ -60,7 +60,7 @@ Nodes are tagged with data attributes for identification:
 
 ## Auto-cleanup
 
-When a DOM element with `data-foquery-parent` or `data-foquery-leaf` (including iframes added with `appendIFrameParent`) is removed from the root container (including nested removals), the `MutationObserver` on the root automatically calls `remove()` on the corresponding node. Elements that are moved to another position inside the same root are left attached.
+When a DOM element with `data-foquery-parent` or `data-foquery-leaf` (including iframes added with `appendIFrameParent`) is removed from the root container (including nested removals), the `MutationObserver` on the root automatically calls `remove()` on the corresponding node. Elements moved within the same root and bindings owned by a separate nested root are left attached. When moving an element out of one root and into another, you can register it in the new root immediately, without waiting for the old observer to run.
 
 ## Optional iframe API
 

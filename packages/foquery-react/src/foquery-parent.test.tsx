@@ -339,6 +339,49 @@ describe("FoQueryParent", () => {
     container.remove();
   });
 
+  it("uses the new focus path when a pending request matches a renamed parent", async () => {
+    let context: FoQueryContextProps | undefined;
+    function App({ name, focus }: { name: string; focus: string }) {
+      context = React.useContext(FoQueryContext);
+      return (
+        <FoQueryParent name={name} focus={focus}>
+          <Items />
+        </FoQueryParent>
+      );
+    }
+    function Items() {
+      const first = useFoQuery<HTMLButtonElement>(["First"]);
+      const second = useFoQuery<HTMLButtonElement>(["Second"]);
+      return (
+        <>
+          <button ref={first}>first</button>
+          <button ref={second}>second</button>
+        </>
+      );
+    }
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const render = (name: string, focus: string) =>
+      flushSync(() =>
+        root.render(
+          <FoQueryProvider window={window}>
+            <App name={name} focus={focus} />
+          </FoQueryProvider>,
+        ),
+      );
+    try {
+      render("Old", "./First");
+      const request = context!.requestFocus("//New", { timeout: 1000 });
+      render("New", "./Second");
+      await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+      expect(document.activeElement).toBe(container.lastElementChild);
+    } finally {
+      root.unmount();
+      container.remove();
+    }
+  });
+
   it("re-matches pending requests when the focus prop changes", async () => {
     let rootContext: FoQueryContextProps | undefined;
 
