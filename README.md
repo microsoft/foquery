@@ -151,16 +151,19 @@ rootNode.requestFocus("//main/SelectedItem");
 
 ## Development
 
-Use a current Node.js 22 or 24 LTS release. The lockfile uses npm's configured registry (public npm by default). To use a mirror, put `registry=<mirror URL>` and `omit-lockfile-registry-resolved=true` in the ignored root `.npmrc`.
+Use Node.js 24 or newer and the pnpm version pinned in `package.json`.
+TypeScript stays on 6.0 until typescript-eslint supports TypeScript 7.
+The lockfile uses the configured registry (public npm by default). To use a mirror, put `registry=<mirror URL>` in the ignored root `.npmrc`.
 
 ```sh
-npm ci
-npx playwright install chromium
-npm run dev          # start example app
-npm run all          # format → lint → typecheck → build → test
-npm run test         # run all tests
-npm run release      # interactive release (bump version, publish to npm)
-npm run graph        # Nx dependency graph
+corepack enable
+pnpm install
+pnpm exec playwright install chromium
+pnpm dev          # start example app
+pnpm all          # format → lint → typecheck → build → test
+pnpm test         # run all tests
+pnpm release      # interactive release (bump version, publish to npm)
+pnpm graph        # Nx dependency graph
 ```
 
 ## Contributing
