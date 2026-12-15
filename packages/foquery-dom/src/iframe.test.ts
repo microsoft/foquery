@@ -8,6 +8,21 @@ import { FoQueryDOMRoot } from "./foquery-dom-root";
 import { appendIFrameParent } from "./iframe";
 
 describe("foquery-dom iframe support", () => {
+  it("disconnects iframe parents when the DOM root is disposed", () => {
+    const container = document.createElement("div");
+    const iframe = document.createElement("iframe");
+    container.append(iframe);
+    const root = new FoQueryDOMRoot(container);
+    const frame = appendIFrameParent(root, iframe, "Frame", { targetOrigin: "*" });
+    try {
+      root.dispose();
+      expect(frame.node.iframeDelegateFocus).toBeUndefined();
+      expect(iframe.hasAttribute("data-foquery-iframe-parent")).toBe(false);
+    } finally {
+      frame.remove();
+    }
+  });
+
   it("appends an iframe-backed parent and imports child tree state", () => {
     const container = document.createElement("div");
     const iframe = document.createElement("iframe");
@@ -19,6 +34,7 @@ describe("foquery-dom iframe support", () => {
     const message = domRoot.appendParent(messageEl, "message");
 
     const frame = appendIFrameParent(message, iframe, "CardInIframe", {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
 
@@ -61,7 +77,7 @@ describe("foquery-dom iframe support", () => {
     document.body.appendChild(container);
     container.appendChild(iframe);
     const domRoot = new FoQueryDOMRoot(container);
-    const frame = appendIFrameParent(domRoot, iframe, "CardInIframe");
+    const frame = appendIFrameParent(domRoot, iframe, "CardInIframe", { targetOrigin: "*" });
 
     try {
       window.dispatchEvent(
@@ -95,7 +111,10 @@ describe("foquery-dom iframe support", () => {
     container.appendChild(messageEl);
     messageEl.appendChild(iframe);
     const message = domRoot.appendParent(messageEl, "message");
-    appendIFrameParent(message, iframe, "CardInIframe", { frameId: "removed-frame" });
+    appendIFrameParent(message, iframe, "CardInIframe", {
+      targetOrigin: "*",
+      frameId: "removed-frame",
+    });
 
     try {
       expect(domRoot.query("//message/CardInIframe")).toHaveLength(1);

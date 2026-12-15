@@ -45,6 +45,8 @@ const childRoot = new FoQueryRootNode(window, "FrameRoot");
 connectFoQueryChildFrame(childRoot, { parentOrigin: "https://app.example" });
 ```
 
+`targetOrigin` and `parentOrigin` are required. `"*"` is allowed and accepts any origin, so only use it when every document on the other side is trusted.
+
 Child-originated `requestFocus()` calls are forwarded to the owning FoQuery app root. Public focus requests share one app-wide transaction within that root window and its iframe subtree; if a new request arrives while an iframe is reporting the final delegated focus result, FoQuery waits briefly for that result before starting the next transaction.
 
 Local child paths are scoped through the source iframe:
@@ -151,10 +153,12 @@ rootNode.requestFocus("//main/SelectedItem");
 
 Use Node.js 24 or newer and the pnpm version pinned in `package.json`.
 TypeScript stays on 6.0 until typescript-eslint supports TypeScript 7.
+The lockfile uses the configured registry (public npm by default). To use a mirror, put `registry=<mirror URL>` in the ignored root `.npmrc`.
 
 ```sh
 corepack enable
 pnpm install
+pnpm exec playwright install chromium
 pnpm dev          # start example app
 pnpm all          # format → lint → typecheck → build → test
 pnpm test         # run all tests

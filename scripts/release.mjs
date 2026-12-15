@@ -37,20 +37,24 @@ function currentVersion() {
 
 function bumpVersion(current, bump) {
   const [major, minor, patch] = current.split(".").map(Number);
-  switch (bump) {
-    case "patch":
-      return `${major}.${minor}.${patch + 1}`;
-    case "minor":
-      return `${major}.${minor + 1}.0`;
-    case "major":
-      return `${major + 1}.0.0`;
-    default:
-      // Exact version
-      if (!/^\d+\.\d+\.\d+/.test(bump)) {
-        throw new Error(`Invalid version: ${bump}`);
-      }
-      return bump;
+  let version = bump;
+  if (bump === "patch") version = `${major}.${minor}.${patch + 1}`;
+  if (bump === "minor") version = `${major}.${minor + 1}.0`;
+  if (bump === "major") version = `${major + 1}.0.0`;
+
+  // The same version must work for both npm and the Chrome extension manifest.
+  const parts = version.split(".");
+  if (
+    parts.length !== 3 ||
+    parts.some((part) => !/^(0|[1-9]\d*)$/.test(part) || Number(part) > 65535)
+  ) {
+    throw new Error(`Invalid version: ${version}`);
   }
+  const [a, b, c] = parts.map(Number);
+  if ((a - major || b - minor || c - patch) <= 0) {
+    throw new Error(`Version must be greater than ${current}`);
+  }
+  return version;
 }
 
 const manifest = "packages/foquery-devtools/src/manifest.json";
@@ -91,9 +95,7 @@ async function main() {
   console.log(`Current version: ${current}`);
 
   // Check for clean working tree
-  try {
-    execSync("git diff-index --quiet HEAD --", { cwd: root });
-  } catch {
+  if (execSync("git status --porcelain --untracked-files=normal", { cwd: root }).length) {
     console.error("Error: Working tree has uncommitted changes. Commit or stash them first.");
     process.exit(1);
   }
@@ -116,9 +118,7 @@ async function main() {
   run("pnpm prepublish:packages");
 
   // Commit and tag
-  run(
-    `git add packages/foquery/package.json packages/foquery-react/package.json packages/foquery-dom/package.json packages/foquery-devtools/src/manifest.json pnpm-lock.yaml`,
-  );
+  run(`git add ${packages.join(" ")} ${manifest} pnpm-lock.yaml`);
   run(`git commit -m "v${newVersion}"`);
   run(`git tag v${newVersion}`);
 

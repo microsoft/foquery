@@ -2,7 +2,7 @@
  * Copyright (c) Microsoft Corporation. All rights reserved.
  * Licensed under the MIT License.
  */
-import type * as Types from "./types";
+import type * as Types from "./types.js";
 
 export function evaluateXPath(
   xmlDoc: Document,

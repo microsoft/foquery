@@ -7,12 +7,12 @@ export default defineConfig({
   base: "./",
   build: {
     outDir: "../dist",
-    emptyDirFirst: true,
+    emptyOutDir: true,
     modulePreload: false,
-    rollupOptions: {
+    rolldownOptions: {
       input: {
-        devtools: resolve(__dirname, "src/devtools.html"),
-        panel: resolve(__dirname, "src/panel.html"),
+        devtools: resolve(import.meta.dirname, "src/devtools.html"),
+        panel: resolve(import.meta.dirname, "src/panel.html"),
       },
       output: {
         entryFileNames: "[name].js",
@@ -26,8 +26,8 @@ export default defineConfig({
       name: "copy-manifest",
       closeBundle() {
         copyFileSync(
-          resolve(__dirname, "src/manifest.json"),
-          resolve(__dirname, "dist/manifest.json"),
+          resolve(import.meta.dirname, "src/manifest.json"),
+          resolve(import.meta.dirname, "dist/manifest.json"),
         );
       },
     },

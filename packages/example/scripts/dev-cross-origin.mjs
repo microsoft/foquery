@@ -42,6 +42,7 @@ function startServers() {
         cwd: exampleRoot,
         env: {
           ...process.env,
+          FOQUERY_EXAMPLE_PORT: String(server.port),
           FORCE_COLOR: "1",
         },
         stdio: ["inherit", "pipe", "pipe"],

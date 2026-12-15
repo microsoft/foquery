@@ -2,10 +2,10 @@
  * Copyright (c) Microsoft Corporation. All rights reserved.
  * Licensed under the MIT License.
  */
-import * as Types from "./types";
-import { FoQueryLeafNode } from "./foquery-leaf-node";
-import { FoQueryRequest } from "./foquery-request";
-import { evaluateXPath } from "./xpath-eval";
+import * as Types from "./types.js";
+import { FoQueryLeafNode, propagateFocus } from "./foquery-leaf-node.js";
+import { FoQueryRequest } from "./foquery-request.js";
+import { evaluateXPath } from "./xpath-eval.js";
 
 export class FoQueryParentNode implements Types.FoQueryParentNode {
   private _root: Types.RootNode;
@@ -70,12 +70,15 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
     };
   }
 
+  /** @internal Initialize subclass metadata before publishing a replacement element. */
+  protected _initElementMetadata?(): void;
+
   public rename(name: string): void {
     if (this.node.name === name) return;
 
-    this.node.name = name;
-
+    // Throws on an invalid XML name before anything is changed.
     const newXmlElement: Types.XmlElement = this._root.xmlDoc.createElement(name);
+    this.node.name = name;
     newXmlElement.setAttribute("type", "parent");
     if (this.node.lastFocused !== undefined) {
       newXmlElement.setAttribute("lastFocused", this.node.lastFocused.toString());
@@ -96,17 +99,25 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
     this._xmlElement = newXmlElement;
     this.node.xmlElement = newXmlElement;
 
+    this._initElementMetadata?.();
     this._root.notify(this.node);
   }
 
   /** @internal Called by parent's appendParent() or FoQueryRootNode.appendParent() */
   _attach(parent: Types.ParentNode): void {
     if (this._attached) return;
+    if (parent.xmlElement.ownerDocument !== this._root.xmlDoc) {
+      throw new Error("Cannot attach a parent to another FoQuery root");
+    }
+
+    // appendChild rejects cycles. Commit the logical links only after it succeeds.
+    parent.xmlElement.appendChild(this._xmlElement);
     this._attached = true;
 
     parent.children.add(this.node);
     this.node.parent = parent;
-    parent.xmlElement.appendChild(this._xmlElement);
+    // Children can receive focus before their parents mount (e.g. React autoFocus).
+    propagateFocus(this.node);
     this._root.notify(this.node);
   }
 

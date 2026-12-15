@@ -75,4 +75,80 @@ test.describe("devtools expressions", () => {
     )(win);
     expect(query).toBe(target);
   });
+
+  test("focusing and polling diagnostics never replay application focus events", () => {
+    const dispatched: string[] = [];
+    const leafElement = (name: string) => ({
+      foQueryLeafNode: {
+        names: [name],
+        element: { deref: () => ({ dispatchEvent: () => dispatched.push(name) }) },
+      },
+    });
+    const run = (status: number) => {
+      const winner = leafElement(`status-${status}`);
+      const root = {};
+      const request = {
+        _root: root,
+        status,
+        diagnostics: { matchedElements: [winner], candidates: [winner], winner, events: [] },
+      };
+      const win = {
+        foquery: { root, requestFocus: () => request },
+        __FOQUERY_ACTIVE_REQUEST__: request,
+      };
+      for (const expression of [
+        focusExpression("foquery", "//Item", null),
+        activeRequestExpression("foquery"),
+      ]) {
+        const result = new Function("window", "FocusEvent", `return ${expression}`)(win, class {});
+        expect(result.winner.name).toBe(`status-${status}`);
+      }
+    };
+
+    [1, 3, 4, 5, 2].forEach(run);
+
+    expect(dispatched).toEqual([]);
+  });
+
+  test("only reports a request belonging to the selected root", () => {
+    const root = {};
+    const win = {
+      first: { root },
+      second: { root: {} },
+      __FOQUERY_ACTIVE_REQUEST__: {
+        _root: root,
+        status: 1,
+        diagnostics: { matchedElements: [], candidates: [], events: [], xpath: "//Item" },
+      },
+    };
+    const read = (name: string) =>
+      new Function("window", `return ${activeRequestExpression(name)}`)(win);
+    expect(read("first")).toMatchObject({ xpath: "//Item" });
+    expect(read("second")).toBeNull();
+  });
+
+  test("focuses relative to the root when the root itself is the selected context", () => {
+    const root = { name: "Root", children: [], leafs: [], xmlElement: { children: [] } };
+    const requested: string[] = [];
+    const win: Record<string, unknown> = {
+      foquery: {
+        root,
+        requestFocus: (xpath: string) => {
+          requested.push(xpath);
+          return { status: 1, diagnostics: undefined };
+        },
+      },
+    };
+    const tree = new Function("window", `return ${serializeTreeExpression("foquery")}`)(win) as {
+      parentId: number;
+    };
+
+    const result = new Function(
+      "window",
+      `return ${focusExpression("foquery", "Item", tree.parentId)}`,
+    )(win) as { status: string } | null;
+
+    expect(requested).toEqual(["Item"]);
+    expect(result).toMatchObject({ status: "waiting" });
+  });
 });

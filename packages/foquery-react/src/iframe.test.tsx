@@ -18,14 +18,23 @@ import { FOQUERY_FRAME_MESSAGE_SOURCE, FOQUERY_FRAME_MESSAGE_VERSION } from "foq
 describe("foquery-react iframe support", () => {
   it("registers an iframe-backed parent in the React tree", () => {
     let rootContext: FoQueryContextProps | undefined;
+    let countAtLayout = 0;
 
     function RootCapture() {
       const iframeRef = React.useRef<HTMLIFrameElement>(null);
       rootContext = React.useContext(FoQueryContext);
+      React.useLayoutEffect(() => {
+        countAtLayout = rootContext!.query("//message/CardInIframe").length;
+      }, []);
 
       return (
         <FoQueryParent name="message">
-          <FoQueryIFrameParent name="CardInIframe" iframeRef={iframeRef} frameId="card-frame">
+          <FoQueryIFrameParent
+            targetOrigin="*"
+            name="CardInIframe"
+            iframeRef={iframeRef}
+            frameId="card-frame"
+          >
             <iframe ref={iframeRef} />
           </FoQueryIFrameParent>
         </FoQueryParent>
@@ -43,10 +52,9 @@ describe("foquery-react iframe support", () => {
       );
     });
 
-    expect(rootContext!.query("//message/CardInIframe")).toHaveLength(1);
-
     root.unmount();
     container.remove();
+    expect(countAtLayout).toBe(1);
   });
 
   it("connects a child frame provider and posts tree state upward", async () => {
@@ -59,7 +67,12 @@ describe("foquery-react iframe support", () => {
 
     function ChildFrame() {
       return (
-        <FoQueryFrameProvider window={window} rootName="FrameRoot" frameId="child-frame">
+        <FoQueryFrameProvider
+          parentOrigin="*"
+          window={window}
+          rootName="FrameRoot"
+          frameId="child-frame"
+        >
           <FoQueryParent name="Card">
             <Leaf />
           </FoQueryParent>
@@ -148,6 +161,7 @@ describe("foquery-react iframe support", () => {
 
       return (
         <FoQueryIFrameParent
+          targetOrigin="*"
           name={name}
           iframeRef={iframeRef}
           frameId={frameId}
@@ -173,6 +187,7 @@ describe("foquery-react iframe support", () => {
           <EmbeddedFrame name="LevelThreeFrame" frameId={LEVEL_THREE_FRAME_ID}>
             {(frameWindow) => (
               <FoQueryFrameProvider
+                parentOrigin="*"
                 window={frameWindow}
                 rootName="LevelThreeRoot"
                 frameId={LEVEL_THREE_FRAME_ID}
@@ -196,6 +211,7 @@ describe("foquery-react iframe support", () => {
               <EmbeddedFrame name="NestedCardInIframe" frameId={NESTED_FRAME_ID}>
                 {(frameWindow) => (
                   <FoQueryFrameProvider
+                    parentOrigin="*"
                     window={frameWindow}
                     rootName="NestedFrameRoot"
                     frameId={NESTED_FRAME_ID}
@@ -220,6 +236,7 @@ describe("foquery-react iframe support", () => {
               <EmbeddedFrame name="CardInIframe" frameId={CARD_FRAME_ID}>
                 {(frameWindow) => (
                   <FoQueryFrameProvider
+                    parentOrigin="*"
                     window={frameWindow}
                     rootName="FrameRoot"
                     frameId={CARD_FRAME_ID}
@@ -232,6 +249,7 @@ describe("foquery-react iframe support", () => {
               <EmbeddedFrame name="SecondaryCardInIframe" frameId={SECONDARY_FRAME_ID}>
                 {(frameWindow) => (
                   <FoQueryFrameProvider
+                    parentOrigin="*"
                     window={frameWindow}
                     rootName="SecondaryFrameRoot"
                     frameId={SECONDARY_FRAME_ID}
@@ -282,6 +300,7 @@ describe("foquery-react iframe support", () => {
 
       return (
         <FoQueryIFrameParent
+          targetOrigin="*"
           name={name}
           focus={focus}
           iframeRef={iframeRef}
@@ -341,6 +360,84 @@ describe("foquery-react iframe support", () => {
       const [renamedElement] = rootContext!.query("//Second");
       expect(renamedElement.foQueryIFrameParentNode).toBe(frameNode);
       expect(frameNode?.focus).toBe("DefaultFocusable");
+    } finally {
+      root.unmount();
+      container.remove();
+    }
+  });
+
+  it("follows the iframe element when it mounts later, is replaced, or unmounts", () => {
+    let rootContext: FoQueryContextProps | undefined;
+    let iframe: HTMLIFrameElement | null = null;
+
+    function RootCapture({ frameKey }: { frameKey?: string }) {
+      const iframeRef = React.useRef<HTMLIFrameElement>(null);
+      rootContext = React.useContext(FoQueryContext);
+
+      return (
+        <FoQueryIFrameParent targetOrigin="*" name="Frame" iframeRef={iframeRef}>
+          {frameKey && (
+            <iframe
+              key={frameKey}
+              ref={(element) => {
+                iframeRef.current = element;
+                if (element) iframe = element;
+              }}
+            />
+          )}
+        </FoQueryIFrameParent>
+      );
+    }
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const render = (frameKey?: string) =>
+      flushSync(() => {
+        root.render(
+          <FoQueryProvider window={window}>
+            <RootCapture frameKey={frameKey} />
+          </FoQueryProvider>,
+        );
+      });
+    const postTreeState = (from: HTMLIFrameElement, frameId: string) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: {
+            source: FOQUERY_FRAME_MESSAGE_SOURCE,
+            version: FOQUERY_FRAME_MESSAGE_VERSION,
+            type: "tree-state",
+            frameId,
+            snapshot: {
+              type: "parent",
+              name: "FrameRoot",
+              children: [{ type: "leaf", name: frameId }],
+            },
+          },
+          origin: window.location.origin,
+          source: from.contentWindow,
+        }),
+      );
+
+    try {
+      render();
+      expect(rootContext!.query("//Frame")).toHaveLength(0);
+
+      render("first");
+      const first = iframe!;
+      expect(rootContext!.query("//Frame")).toHaveLength(1);
+      postTreeState(first, "FirstDocument");
+      expect(rootContext!.query("//Frame/FirstDocument")).toHaveLength(1);
+
+      render("second");
+      const second = iframe!;
+      expect(second).not.toBe(first);
+      postTreeState(second, "SecondDocument");
+      expect(rootContext!.query("//Frame/SecondDocument")).toHaveLength(1);
+      expect(rootContext!.query("//Frame/FirstDocument")).toHaveLength(0);
+
+      render();
+      expect(rootContext!.query("//Frame")).toHaveLength(0);
     } finally {
       root.unmount();
       container.remove();

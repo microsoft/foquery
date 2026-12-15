@@ -158,7 +158,8 @@ export function queryXPathExpression(
       ${nodeIdSnippet()}
       ${contextSetup}
 
-      var ctxEl = contextNode ? contextNode.xmlElement : xmlDoc;
+      // Same context as requestFocus(), which evaluates relative to the root element.
+      var ctxEl = contextNode ? contextNode.xmlElement : root.xmlElement;
       var results = evalXPath(${JSON.stringify(xpath)}, ctxEl);
       return {
         error: false,
@@ -196,42 +197,14 @@ export function focusExpression(
 
     ${nodeIdSnippet()}
     ${serializeElSnippet()}
+    ${serializeDiagSnippet()}
     ${contextSetup}
 
-    var req = contextNode ? contextNode.xmlElement.foQueryParentInst.requestFocus(${JSON.stringify(xpath)}) : inst.requestFocus(${JSON.stringify(xpath)});
-    var diag = req.diagnostics;
-    if (!diag) return { matched: [], candidates: [], winner: null, status: "waiting", xpath: ${JSON.stringify(xpath)} };
-
-    // When the page window is not OS-focused, el.focus() is a no-op and
-    // focusin does not fire. Manually dispatch focusin so onFocusIn handler
-    // updates lastFocused timestamps. Only do this when the request succeeded.
-    if (req.status === 2 && diag.winner && diag.winner.foQueryLeafNode) {
-      var winnerEl = diag.winner.foQueryLeafNode.element.deref();
-      if (winnerEl) {
-        winnerEl.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
-      }
-    }
-
-    // Read diagnostics after focusin dispatch so lastFocused is up to date
-    var finalDiag = req.diagnostics;
-
-    return {
-      matched: finalDiag.matchedElements.map(serializeEl),
-      candidates: finalDiag.candidates.map(serializeEl),
-      winner: finalDiag.winner ? serializeEl(finalDiag.winner) : null,
-      status: req.status === 2 ? "succeeded" : req.status === 3 ? "canceled" : req.status === 4 ? "timed out" : req.status === 5 ? "no candidates" : "waiting",
-      xpath: finalDiag.xpath,
-      startedAt: finalDiag.startedAt,
-      resolvedAt: finalDiag.resolvedAt,
-      cancelReason: finalDiag.cancelReason,
-      events: finalDiag.events.map(function(e) {
-        var r = { type: e.type, timestamp: e.timestamp };
-        if (e.xpath !== undefined) r.xpath = e.xpath;
-        if (e.leafNames !== undefined) r.leafNames = e.leafNames;
-        if (e.reason !== undefined) r.reason = e.reason;
-        return r;
-      })
-    };
+    // The root has no FoQueryParentNode instance; its requests go through the root node.
+    var parentInst = contextNode && contextNode !== root ? contextNode.xmlElement.foQueryParentInst : null;
+    if (contextNode && contextNode !== root && !parentInst) return null;
+    var req = parentInst ? parentInst.requestFocus(${JSON.stringify(xpath)}) : inst.requestFocus(${JSON.stringify(xpath)});
+    return serializeDiag(req) || { matched: [], candidates: [], winner: null, status: "waiting", xpath: ${JSON.stringify(xpath)} };
   })()`;
 }
 
@@ -267,25 +240,11 @@ export function activeRequestExpression(globalName: string): string {
     if (!req) return null;
 
     var inst = window[${JSON.stringify(globalName)}];
-    if (!inst) return null;
+    if (!inst || (req._root && req._root !== inst.root)) return null;
 
     ${nodeIdSnippet()}
     ${serializeElSnippet()}
     ${serializeDiagSnippet()}
-
-    // If resolved and not yet dispatched, dispatch focusin for the winner
-    // (page may not be OS-focused, so el.focus() might have been a no-op)
-    if (req.status !== 1 && !req.__focusinDispatched) {
-      req.__focusinDispatched = true;
-      var diag = req.diagnostics;
-      if (diag && diag.winner && diag.winner.foQueryLeafNode) {
-        var winnerEl = diag.winner.foQueryLeafNode.element.deref();
-        if (winnerEl) {
-          winnerEl.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
-        }
-      }
-    }
-
     return serializeDiag(req);
   })()`;
 }

@@ -5,8 +5,14 @@
 import type { Types } from "foquery";
 import { FoQueryIFrameParentNode, connectFoQueryChildFrame } from "foquery/iframe";
 import type { FoQueryIFrameParentOptions, FoQueryChildFrameOptions } from "foquery/iframe";
-import { FoQueryDOMRoot } from "./foquery-dom-root";
-import { FoQueryDOMParent, type FoQueryDOMParentBinding } from "./foquery-dom-parent";
+import { FoQueryDOMRoot } from "./foquery-dom-root.js";
+import {
+  FoQueryDOMParent,
+  detachMovedParent,
+  trackBinding,
+  untrackBinding,
+  type FoQueryDOMParentBinding,
+} from "./foquery-dom-parent.js";
 
 const PARENT_ATTR = "data-foquery-parent";
 const FRAME_ID_ATTR = "data-foquery-iframe-parent";
@@ -26,7 +32,7 @@ interface DOMParentWithCore {
 
 export class FoQueryDOMIFrameParent {
   private readonly _coreNode: FoQueryIFrameParentNode;
-  private readonly _iframe: HTMLIFrameElement;
+  private readonly _iframe: IFrameWithBinding;
   private _unsubscribe: (() => void) | undefined;
 
   public get node(): Types.ParentNode {
@@ -40,6 +46,7 @@ export class FoQueryDOMIFrameParent {
   constructor(iframe: HTMLIFrameElement, coreNode: FoQueryIFrameParentNode, root?: Types.RootNode) {
     this._iframe = iframe;
     this._coreNode = coreNode;
+    detachMovedParent(iframe);
     iframe.setAttribute(PARENT_ATTR, coreNode.node.name);
     iframe.setAttribute(FRAME_ID_ATTR, coreNode.frameId);
     // Without an explicit frameId the core node adopts the one announced by the child.
@@ -48,16 +55,14 @@ export class FoQueryDOMIFrameParent {
         iframe.setAttribute(FRAME_ID_ATTR, coreNode.frameId);
       }
     });
-    // Lets FoQueryDOMRoot's MutationObserver clean this node up when the iframe is removed.
-    (iframe as IFrameWithBinding).__foQueryParent = {
-      node: coreNode.node,
-      remove: () => this.remove(),
-    };
+    this._iframe.__foQueryParent = this;
+    trackBinding(this.node.xmlElement.ownerDocument, iframe, this);
   }
 
   public rename(name: string): void {
     this._coreNode.rename(name);
-    this._iframe.setAttribute(PARENT_ATTR, name);
+    if (this._iframe.__foQueryParent?.node === this.node)
+      this._iframe.setAttribute(PARENT_ATTR, name);
   }
 
   public get frameId(): string {
@@ -65,13 +70,14 @@ export class FoQueryDOMIFrameParent {
   }
 
   public remove(): void {
+    untrackBinding(this.node.xmlElement.ownerDocument, this._iframe, this);
     this._unsubscribe?.();
     this._unsubscribe = undefined;
     this._coreNode.remove();
-    this._iframe.removeAttribute(PARENT_ATTR);
-    this._iframe.removeAttribute(FRAME_ID_ATTR);
-    if ((this._iframe as IFrameWithBinding).__foQueryParent?.node === this._coreNode.node) {
-      delete (this._iframe as IFrameWithBinding).__foQueryParent;
+    if (this._iframe.__foQueryParent?.node === this.node) {
+      this._iframe.removeAttribute(PARENT_ATTR);
+      this._iframe.removeAttribute(FRAME_ID_ATTR);
+      delete this._iframe.__foQueryParent;
     }
   }
 }
@@ -80,7 +86,7 @@ export function appendIFrameParent(
   target: FoQueryDOMRoot | FoQueryDOMParent,
   iframe: HTMLIFrameElement,
   name: string,
-  options?: FoQueryIFrameParentOptions,
+  options: FoQueryIFrameParentOptions,
 ): FoQueryDOMIFrameParent {
   if (target instanceof FoQueryDOMRoot) {
     const rootTarget = target as unknown as DOMRootWithCore;
@@ -97,7 +103,7 @@ export function appendIFrameParent(
 
 export function connectFoQueryDOMChildFrame(
   root: FoQueryDOMRoot,
-  options?: FoQueryChildFrameOptions,
+  options: FoQueryChildFrameOptions,
 ) {
   const rootTarget = root as unknown as DOMRootWithCore;
   return connectFoQueryChildFrame(

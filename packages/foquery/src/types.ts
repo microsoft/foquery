@@ -24,7 +24,7 @@ export interface ParentNode {
   arbiter?: (candidates: XmlElement[]) => XmlElement;
   checkCallbacks: Set<CheckCallback>;
   lastFocused: number | undefined;
-  iframeDelegateFocus?: (xpath: string, options?: RequestFocusOptions) => Request;
+  iframeDelegateFocus?: (xpath: string, options?: RequestFocusOptions) => DelegatedRequest;
 }
 
 export interface RootNode extends ParentNode {
@@ -77,7 +77,7 @@ export interface FoQueryLeafNode {
   readonly leaf: LeafNode;
   readonly onFocusIn: () => void;
   registerCheck(callback: CheckCallback): () => void;
-  rename(names: string[]): void;
+  rename(names: readonly string[]): void;
   remove(): void;
 }
 
@@ -97,6 +97,11 @@ export interface Request {
   readonly diagnostics: RequestDiagnostics | undefined;
   status: RequestStatus;
   cancel(): void;
+}
+
+/** A request forwarded to another frame; `cancelReason` is the other frame's reason. */
+export interface DelegatedRequest extends Request {
+  readonly cancelReason?: CancelReason;
 }
 
 export type RequestStatus = 1 | 2 | 3 | 4 | 5;

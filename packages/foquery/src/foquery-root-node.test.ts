@@ -4,6 +4,9 @@
  */
 import { describe, it, expect, vi } from "vitest";
 import { FoQueryRootNode } from "./foquery-root-node";
+import { FoQueryLeafNode } from "./foquery-leaf-node";
+import { FoQueryParentNode } from "./foquery-parent-node";
+import { RequestStatus } from "./consts";
 
 describe("FoQueryRootNode", () => {
   it("creates a root node with default name", () => {
@@ -41,6 +44,20 @@ describe("FoQueryRootNode", () => {
     expect(callback).toHaveBeenCalledTimes(1);
   });
 
+  it("does not dispatch a mutation twice when a subscriber re-subscribes", () => {
+    const { root } = new FoQueryRootNode(window);
+    const listener = vi.fn(() => {
+      if (listener.mock.calls.length !== 1) return;
+      unsubscribe();
+      root.subscribe(listener);
+    });
+    const unsubscribe = root.subscribe(listener);
+    root.notify(root);
+    expect(listener).toHaveBeenCalledTimes(1);
+    root.notify(root);
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
   it("notify forwards removed flag to subscribers", () => {
     const rootNode = new FoQueryRootNode(window);
     const callback = vi.fn();
@@ -65,6 +82,31 @@ describe("FoQueryRootNode", () => {
     expect(cb2).toHaveBeenCalledTimes(1);
   });
 
+  it("cancels a queued parent request on disposal without canceling another root's work", async () => {
+    const root = new FoQueryRootNode(window);
+    const parent = new FoQueryParentNode("Panel", root.root);
+    root.appendParent(parent);
+    const other = new FoQueryRootNode(window);
+    const first = other.requestFocus("//Missing");
+    const queued = parent.requestFocus("./Item");
+    try {
+      root.dispose();
+      expect(queued.status).toBe(RequestStatus.Canceled);
+      await first.promise;
+      const next = other.requestFocus("//Other");
+      try {
+        root.dispose();
+        expect(next.status).toBe(RequestStatus.Waiting);
+      } finally {
+        next.cancel();
+        await next.promise;
+      }
+    } finally {
+      queued.cancel();
+      await queued.promise;
+    }
+  });
+
   it("rootNode.requestFocus is a function", () => {
     const rootNode = new FoQueryRootNode(window);
     expect(typeof rootNode.requestFocus).toBe("function");
@@ -74,5 +116,41 @@ describe("FoQueryRootNode", () => {
     const rootNode = new FoQueryRootNode(window);
     expect(typeof rootNode.query).toBe("function");
     expect(rootNode.query("//nonexistent").length).toBe(0);
+  });
+
+  it("isolates a throwing subscriber from the other subscribers and the tree mutation", () => {
+    const rootNode = new FoQueryRootNode(window);
+    const error = new Error("subscriber failed");
+    const reportErrorSpy = vi.spyOn(window, "reportError").mockImplementation(() => {});
+    const after = vi.fn();
+    rootNode.root.subscribe(() => {
+      throw error;
+    });
+    rootNode.root.subscribe(after);
+
+    try {
+      expect(() => rootNode.root.notify(rootNode.root)).not.toThrow();
+      expect(after).toHaveBeenCalledTimes(1);
+      expect(reportErrorSpy).toHaveBeenCalledWith(error);
+    } finally {
+      reportErrorSpy.mockRestore();
+    }
+  });
+
+  it("evaluates relative XPaths in query() from the root element, like requestFocus()", async () => {
+    const rootNode = new FoQueryRootNode(window);
+    const button = document.createElement("button");
+    document.body.appendChild(button);
+    const leaf = new FoQueryLeafNode(["Item"], rootNode.root);
+    rootNode.appendLeaf(leaf, button);
+
+    try {
+      expect(rootNode.query("Item")).toEqual([...leaf.leaf.xmlElements.values()]);
+      expect(rootNode.query("./Item")).toHaveLength(1);
+      await expect(rootNode.requestFocus("Item").promise).resolves.toBe(RequestStatus.Succeeded);
+    } finally {
+      leaf.remove();
+      button.remove();
+    }
   });
 });

@@ -7,9 +7,9 @@ import { test, expect, type Page, type BrowserContext, type Frame } from "@playw
 const APP_URL = "http://127.0.0.1:5173";
 const PANEL_URL = "http://127.0.0.1:5198/panel.html";
 const PRIMARY_FRAME_ID = "example-card-frame";
-const PRIMARY_DEFAULT_REMOTE_KEY = `remote:${PRIMARY_FRAME_ID}://Card/DefaultFocusable`;
-const PRIMARY_NESTED_REMOTE_KEY = `remote:${PRIMARY_FRAME_ID}://Card/NestedArea/NestedCardInIframe/NestedCard/DeepFocusable`;
-const PRIMARY_DEEPEST_REMOTE_KEY = `remote:${PRIMARY_FRAME_ID}://Card/NestedArea/NestedCardInIframe/NestedCard/LevelThreeFrame/LevelThreeCard/DeepestFocusable`;
+const PRIMARY_DEFAULT_REMOTE_KEY = `remote:${PRIMARY_FRAME_ID}:/*/Card/DefaultFocusable`;
+const PRIMARY_NESTED_REMOTE_KEY = `remote:${PRIMARY_FRAME_ID}:/*/Card/NestedArea/NestedCardInIframe/NestedCard/DeepFocusable`;
+const PRIMARY_DEEPEST_REMOTE_KEY = `remote:${PRIMARY_FRAME_ID}:/*/Card/NestedArea/NestedCardInIframe/NestedCard/LevelThreeFrame/LevelThreeCard/DeepestFocusable`;
 const LEVEL_THREE_FOCUS_QUERY =
   "//content/messages/message/CardInIframe//NestedArea/NestedCardInIframe//NestedCard/LevelThreeFrame//LevelThreeCard/DeepestFocusable";
 
@@ -152,7 +152,7 @@ test.describe("devtools panel UI against live example app", () => {
       expect(remoteMatchKeys).toContain(PRIMARY_DEFAULT_REMOTE_KEY);
       expect(remoteMatchKeys).toContain(PRIMARY_DEEPEST_REMOTE_KEY);
       expect(remoteMatchKeys).toContain(
-        "remote:example-secondary-card-frame://Card/SecondaryFocusable",
+        "remote:example-secondary-card-frame:/*/Card/SecondaryFocusable",
       );
     });
 
@@ -196,34 +196,37 @@ test.describe("devtools panel UI against live example app", () => {
         `.tree-node[data-match-key="${PRIMARY_DEFAULT_REMOTE_KEY}"] > .tree-node-label`,
       );
       await primaryLeafLabel.hover();
-      await expect(primaryFrame.getByRole("button", { name: "Default target" })).toHaveAttribute(
-        "style",
-        /outline: 2px solid/,
-      );
+      const primaryButton = primaryFrame.getByRole("button", { name: "Default target" });
+      const highlightColor = "rgb(56, 189, 248)";
+      await expect(primaryButton).toHaveCSS("outline-color", highlightColor);
+      await primaryButton.evaluate((el) => {
+        el.style.marginLeft = "13px";
+      });
 
       const nestedLeafLabel = panel.locator(
         `.tree-node[data-match-key="${PRIMARY_NESTED_REMOTE_KEY}"] > .tree-node-label`,
       );
       await nestedLeafLabel.hover();
-      await expect(nestedFrame.getByRole("button", { name: /Deep target/ })).toHaveAttribute(
-        "style",
-        /outline: 2px solid/,
+      await expect(nestedFrame.getByRole("button", { name: /Deep target/ })).toHaveCSS(
+        "outline-color",
+        highlightColor,
       );
+      await expect(primaryButton).not.toHaveCSS("outline-color", highlightColor);
+      await expect(primaryButton).toHaveCSS("margin-left", "13px");
 
       const deepestLeafLabel = panel.locator(
         `.tree-node[data-match-key="${PRIMARY_DEEPEST_REMOTE_KEY}"] > .tree-node-label`,
       );
       await deepestLeafLabel.hover();
-      await expect(levelThreeFrame.getByRole("button", { name: /Deepest target/ })).toHaveAttribute(
-        "style",
-        /outline: 2px solid/,
+      await expect(levelThreeFrame.getByRole("button", { name: /Deepest target/ })).toHaveCSS(
+        "outline-color",
+        highlightColor,
       );
 
-      const highlightedTopIframe = await app.$eval(
-        'iframe[title="FoQuery iframe card"]',
-        (iframe) => iframe.getAttribute("style"),
+      await expect(app.locator('iframe[title="FoQuery iframe card"]')).not.toHaveCSS(
+        "outline-color",
+        highlightColor,
       );
-      expect(highlightedTopIframe ?? "").not.toContain("outline: 2px solid");
 
       await primaryLeafLabel.click();
       const inspected = await primaryFrame.waitForFunction(() => {
@@ -411,6 +414,20 @@ test.describe("devtools panel UI against live example app", () => {
 
       const results = await panel.textContent("#xpath-results");
       expect(results).toBe("1 result");
+    });
+
+    test("Enter validates the current input even before the debounce timer fires", async () => {
+      const submit = (xpath: string) =>
+        panel.locator("#xpath-input").evaluate((el, value) => {
+          (el as HTMLInputElement).value = value;
+          el.dispatchEvent(new Event("input"));
+          el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+        }, xpath);
+      await submit("//header/SelectedItem");
+      await expect(panel.locator(".diag-request")).toHaveText("request: //header/SelectedItem");
+      await submit("///[");
+      await expect(panel.locator("#xpath-results")).toHaveText("invalid");
+      await expect(panel.locator(".diag-request")).toHaveText("request: //header/SelectedItem");
     });
 
     test("pressing Enter in query input triggers Focus", async () => {
@@ -920,6 +937,20 @@ test.describe("devtools panel UI against live example app", () => {
   });
 
   test.describe("connection", () => {
+    test("losing the root clears the previous selection, query state and diagnostics", async () => {
+      await panel.click('.tree-node-label[data-name="header"]');
+      await panel.fill("#xpath-input", "./SelectedItem");
+      await expect(panel.locator("#xpath-results")).toHaveText("1 result");
+      await panel.click("#focus-btn");
+      await expect(panel.locator(".diag-request")).toHaveCount(1);
+      await panel.fill("#global-name", "__NO_SUCH_ROOT__");
+      await expect(panel.locator("#tree")).toContainText("No FoQuery root found");
+      await expect(panel.locator("#parent-info")).toHaveText("");
+      await expect(panel.locator("#diagnostics")).toHaveText("");
+      await expect(panel.locator("#xpath-results")).toHaveText("");
+      await expect(panel.locator("#focus-btn")).toBeDisabled();
+    });
+
     test("selected parent info clears when node disappears after page reload", async () => {
       // Add a panel in the app
       await app.click("text=Add Panel");

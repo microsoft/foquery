@@ -36,6 +36,14 @@ describe("FoQuery iframe devtools bridge", () => {
     );
   }
 
+  it("requires an explicit parent origin", () => {
+    const rootNode = new FoQueryRootNode(window);
+    expect(() =>
+      connectFoQueryChildFrameDevtools(rootNode, {} as { parentOrigin: string }),
+    ).toThrow(/parentOrigin.*"\*"/);
+    connectFoQueryChildFrameDevtools(rootNode, { parentOrigin: "*" }).dispose();
+  });
+
   it("adds active-element metadata only to devtools tree-state messages", () => {
     const rootNode = new FoQueryRootNode(window);
     const card = new FoQueryParentNode("Card", rootNode.root);
@@ -46,7 +54,10 @@ describe("FoQuery iframe devtools bridge", () => {
 
     const postMessageSpy = vi.spyOn(window.parent, "postMessage");
     postMessageSpy.mockClear();
-    const connection = connectFoQueryChildFrameDevtools(rootNode, { frameId: "child-frame" });
+    const connection = connectFoQueryChildFrameDevtools(rootNode, {
+      parentOrigin: "*",
+      frameId: "child-frame",
+    });
     const treeStateCalls = postMessageSpy.mock.calls.filter(
       ([message]) =>
         typeof message === "object" &&
@@ -90,9 +101,12 @@ describe("FoQuery iframe devtools bridge", () => {
     const iframe = document.createElement("iframe");
     document.body.appendChild(iframe);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "card-frame",
     });
     rootNode.appendParent(frame);
+    const notifications = vi.fn();
+    const unsubscribe = rootNode.root.subscribe(notifications);
 
     dispatchFrameMessage(iframe, {
       source: FOQUERY_FRAME_MESSAGE_SOURCE,
@@ -128,6 +142,17 @@ describe("FoQuery iframe devtools bridge", () => {
       tag: "button",
       text: "Default target",
     });
+    expect(notifications).toHaveBeenCalledTimes(1);
+    notifications.mockClear();
+    dispatchFrameMessage(iframe, {
+      source: FOQUERY_FRAME_MESSAGE_SOURCE,
+      version: FOQUERY_FRAME_MESSAGE_VERSION,
+      type: "tree-state",
+      frameId: "card-frame",
+      snapshot: { type: "parent", name: "FrameRoot", children: [null] },
+    });
+    expect(notifications).not.toHaveBeenCalled();
+    unsubscribe();
 
     frame.remove();
     iframe.remove();
@@ -142,6 +167,7 @@ describe("FoQuery iframe devtools bridge", () => {
     const iframe = document.createElement("iframe");
     document.body.appendChild(iframe);
     const levelThreeFrame = new FoQueryIFrameParentNode("LevelThreeFrame", rootNode.root, iframe, {
+      targetOrigin: "*",
       frameId: "level-three-frame",
     });
     rootNode.appendParent(nestedCard);
@@ -176,7 +202,10 @@ describe("FoQuery iframe devtools bridge", () => {
 
     const postMessageSpy = vi.spyOn(window.parent, "postMessage");
     postMessageSpy.mockClear();
-    const connection = connectFoQueryChildFrameDevtools(rootNode, { frameId: "nested-frame" });
+    const connection = connectFoQueryChildFrameDevtools(rootNode, {
+      parentOrigin: "*",
+      frameId: "nested-frame",
+    });
     const treeStateMessage = postMessageSpy.mock.calls.find(
       ([message]) =>
         typeof message === "object" &&
@@ -203,7 +232,10 @@ describe("FoQuery iframe devtools bridge", () => {
 
     const postMessageSpy = vi.spyOn(window.parent, "postMessage");
     postMessageSpy.mockClear();
-    const connection = connectFoQueryChildFrameDevtools(rootNode, { frameId: "child-frame" });
+    const connection = connectFoQueryChildFrameDevtools(rootNode, {
+      parentOrigin: "*",
+      frameId: "child-frame",
+    });
     postMessageSpy.mockClear();
 
     button.focus();
@@ -231,7 +263,10 @@ describe("FoQuery iframe devtools bridge", () => {
     const focusSpy = vi.spyOn(button, "focus");
     const postMessageSpy = vi.spyOn(window.parent, "postMessage");
     postMessageSpy.mockClear();
-    const connection = connectFoQueryChildFrameDevtools(rootNode, { frameId: "child-frame" });
+    const connection = connectFoQueryChildFrameDevtools(rootNode, {
+      parentOrigin: "*",
+      frameId: "child-frame",
+    });
     const send = (data: Record<string, unknown>, source: MessageEventSource = window.parent) =>
       window.dispatchEvent(
         new MessageEvent("message", {
@@ -272,10 +307,45 @@ describe("FoQuery iframe devtools bridge", () => {
     }
   });
 
+  it("highlights without overwriting app styles and clears the highlight on disposal", () => {
+    const root = new FoQueryRootNode(window);
+    const button = createButton("Target");
+    root.appendLeaf(new FoQueryLeafNode(["Target"], root.root), button);
+    const connection = connectFoQueryChildFrameDevtools(root, {
+      parentOrigin: "*",
+      frameId: "child",
+    });
+    try {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: window.parent,
+          data: {
+            source: FOQUERY_FRAME_MESSAGE_SOURCE,
+            version: FOQUERY_FRAME_MESSAGE_VERSION,
+            type: "devtools-highlight",
+            frameId: "child",
+            xpath: "//Target",
+          },
+        }),
+      );
+      expect(getComputedStyle(button).outlineColor).toBe("rgb(56, 189, 248)");
+      expect(button.hasAttribute("style")).toBe(false);
+      button.style.outline = "1px solid red";
+      connection.dispose();
+      expect(getComputedStyle(button).outlineColor).toBe("rgb(255, 0, 0)");
+    } finally {
+      connection.dispose();
+      button.remove();
+    }
+  });
+
   it("answers request-tree-state and coalesces synchronous tree changes", async () => {
     const postMessageSpy = vi.spyOn(window.parent, "postMessage");
     const rootNode = new FoQueryRootNode(window);
-    const connection = connectFoQueryChildFrameDevtools(rootNode, { frameId: "child-frame" });
+    const connection = connectFoQueryChildFrameDevtools(rootNode, {
+      parentOrigin: "*",
+      frameId: "child-frame",
+    });
     const card = new FoQueryParentNode("Card", rootNode.root);
     const treeStates = () =>
       postMessageSpy.mock.calls

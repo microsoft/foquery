@@ -3,21 +3,18 @@
  * Licensed under the MIT License.
  */
 import * as React from "react";
-import { useContext, useLayoutEffect, useMemo, useRef } from "react";
+import { useContext, useLayoutEffect, useRef } from "react";
 import type { Types } from "foquery";
-import { FoQueryRootNode } from "foquery";
-import {
-  FoQueryIFrameParentNode,
-  connectFoQueryChildFrame,
-  type FoQueryChildFrameConnection,
-} from "foquery/iframe";
-import { FoQueryContext, FoQueryContextProps } from "./foquery-context";
+import { FoQueryIFrameParentNode, connectFoQueryChildFrame } from "foquery/iframe";
+import { FoQueryContext, useFoQueryRoot } from "./foquery-context.js";
+import { updateMatchingOptions } from "./foquery-parent.js";
 
 export interface FoQueryIFrameParentProps {
   name: string;
   iframeRef: React.RefObject<HTMLIFrameElement | null>;
   frameId?: string;
-  targetOrigin?: string;
+  /** Origin of the iframe's document. `"*"` accepts any origin. */
+  targetOrigin: string;
   verifySource?: boolean;
   focus?: string;
   arbiter?: (candidates: Types.XmlElement[]) => Types.XmlElement;
@@ -36,15 +33,26 @@ export function FoQueryIFrameParent({
 }: FoQueryIFrameParentProps) {
   const parentContext = useContext(FoQueryContext);
   const coreNodeRef = useRef<FoQueryIFrameParentNode | null>(null);
-  // Mutable props are applied in place below; recreating the node would drop the imported
-  // child snapshot until the child answers again and cancel requests delegated to it.
-  const mutablePropsRef = useRef({ name, focus, arbiter });
 
   useLayoutEffect(() => {
-    const iframe = iframeRef.current;
-    if (!iframe || !parentContext || coreNodeRef.current) return;
+    return () => {
+      coreNodeRef.current?.remove();
+      coreNodeRef.current = null;
+    };
+  }, [frameId, parentContext, targetOrigin, verifySource]);
 
-    const { name, focus, arbiter } = mutablePropsRef.current;
+  // Read the committed ref before ancestor layout effects run. Keep snapshots and pending
+  // delegations when only mutable props changed.
+  useLayoutEffect(() => {
+    const iframe = iframeRef.current;
+    const current = coreNodeRef.current;
+    if (current && current.iframe === iframe) {
+      updateMatchingOptions(current, name, focus, arbiter, parentContext);
+      return;
+    }
+    current?.remove();
+    coreNodeRef.current = null;
+    if (!iframe || !parentContext) return;
     const coreNode = new FoQueryIFrameParentNode(name, parentContext.root, iframe, {
       frameId,
       targetOrigin,
@@ -54,21 +62,7 @@ export function FoQueryIFrameParent({
     });
     coreNodeRef.current = coreNode;
     parentContext.appendParent(coreNode);
-
-    return () => {
-      coreNode.remove();
-      coreNodeRef.current = null;
-    };
-  }, [frameId, iframeRef, parentContext, targetOrigin, verifySource]);
-
-  useLayoutEffect(() => {
-    mutablePropsRef.current = { name, focus, arbiter };
-    const coreNode = coreNodeRef.current;
-    if (!coreNode) return;
-    coreNode.rename(name);
-    coreNode.node.focus = focus;
-    coreNode.node.arbiter = arbiter;
-  }, [arbiter, focus, name]);
+  });
 
   return <>{children}</>;
 }
@@ -77,7 +71,8 @@ export interface FoQueryFrameProviderProps {
   window: Window & typeof globalThis;
   rootName?: string;
   frameId?: string;
-  parentOrigin?: string;
+  /** Origin of the parent document. `"*"` accepts any origin. */
+  parentOrigin: string;
   verifySource?: boolean;
   children: React.ReactNode;
 }
@@ -90,41 +85,12 @@ export function FoQueryFrameProvider({
   verifySource,
   children,
 }: FoQueryFrameProviderProps) {
-  const rootNodeRef = useRef<FoQueryRootNode | null>(null);
-  const connectionRef = useRef<FoQueryChildFrameConnection | null>(null);
-
-  if (!rootNodeRef.current) {
-    rootNodeRef.current = new FoQueryRootNode(win, rootName);
-  }
-
-  const rootNode = rootNodeRef.current;
-  const root = rootNode.root;
+  const { rootNode, contextProps } = useFoQueryRoot(win, rootName);
 
   useLayoutEffect(() => {
     const connection = connectFoQueryChildFrame(rootNode, { frameId, parentOrigin, verifySource });
-    connectionRef.current = connection;
-
-    return () => {
-      connection.dispose();
-      connectionRef.current = null;
-    };
+    return () => connection.dispose();
   }, [frameId, parentOrigin, rootNode, verifySource]);
-
-  const contextProps = useMemo<FoQueryContextProps>(
-    () => ({
-      root,
-      node: root,
-      appendParent: (child) => rootNode.appendParent(child),
-      appendLeaf: (leaf, element) => rootNode.appendLeaf(leaf, element),
-      query: (xpath) => rootNode.query(xpath),
-      requestFocus: (xpath, options) =>
-        connectionRef.current?.requestFocus(xpath, options) ??
-        rootNode.requestFocus(xpath, options),
-      subscribe: root.subscribe,
-      notify: root.notify,
-    }),
-    [root, rootNode],
-  );
 
   return <FoQueryContext.Provider value={contextProps}>{children}</FoQueryContext.Provider>;
 }

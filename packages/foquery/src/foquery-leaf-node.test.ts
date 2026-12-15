@@ -8,6 +8,40 @@ import { FoQueryParentNode } from "./foquery-parent-node";
 import { FoQueryLeafNode } from "./foquery-leaf-node";
 
 describe("FoQueryLeafNode", () => {
+  it("immediately tracks focus already inside a newly registered shadow-tree leaf", () => {
+    const root = new FoQueryRootNode(window);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const shadow = host.attachShadow({ mode: "open" });
+    const button = document.createElement("button");
+    shadow.append(button);
+    button.focus();
+    const leaf = new FoQueryLeafNode(["Item"], root.root);
+    try {
+      root.appendLeaf(leaf, button);
+      expect(root.query("//Item[@lastFocused]")).toHaveLength(1);
+      expect(root.root.lastFocused).toBe(leaf.leaf.lastFocused);
+    } finally {
+      leaf.remove();
+      host.remove();
+    }
+  });
+
+  it("does not allocate XML elements for unchanged names on repeated renders", () => {
+    const root = new FoQueryRootNode(window);
+    const names = ["Action", "Item"] as const;
+    const leaf = new FoQueryLeafNode(names, root.root);
+    root.appendLeaf(leaf, document.createElement("button"));
+    const create = vi.spyOn(root.root.xmlDoc, "createElement");
+    try {
+      for (let i = 0; i < 50; i++) leaf.rename(names);
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      create.mockRestore();
+      leaf.remove();
+    }
+  });
+
   it("deduplicates names so remove() leaves no orphaned XML elements", () => {
     const rootNode = new FoQueryRootNode(window);
     const leaf = new FoQueryLeafNode(["A", "B", "A"], rootNode.root);
@@ -96,10 +130,12 @@ describe("FoQueryLeafNode", () => {
     const el = document.createElement("button");
 
     rootNode.appendLeaf(leaf, el);
+    leaf.onFocusIn();
     leaf.remove();
     rootNode.appendLeaf(leaf, el);
 
     expect(rootNode.query("//A")).toHaveLength(1);
+    expect(rootNode.query("//A[@lastFocused]")).toHaveLength(1);
     expect(rootNode.root.leafs.has(leaf.leaf)).toBe(true);
   });
 
@@ -128,5 +164,27 @@ describe("FoQueryLeafNode", () => {
     leaf.remove();
     leaf.remove();
     expect(rootNode.query("//A")).toHaveLength(0);
+  });
+
+  it("rejects invalid XML names up front instead of leaving a partially attached leaf", () => {
+    const rootNode = new FoQueryRootNode(window);
+    const parent = new FoQueryParentNode("Parent", rootNode.root);
+    rootNode.appendParent(parent);
+
+    expect(() => new FoQueryLeafNode(["Good", "bad name"], rootNode.root)).toThrow();
+
+    const leaf = new FoQueryLeafNode(["A"], rootNode.root);
+    parent.appendLeaf(leaf, document.createElement("button"));
+
+    expect(() => leaf.rename(["A", "B", "1invalid"])).toThrow();
+    expect(leaf.leaf.names).toEqual(["A"]);
+    expect([...leaf.leaf.xmlElements.keys()]).toEqual(["A"]);
+    expect(rootNode.query("//Parent/*").map((el) => el.tagName)).toEqual(["A"]);
+
+    const detached = new FoQueryLeafNode(["C"], rootNode.root);
+    expect(() => detached.rename(["bad name"])).toThrow();
+    expect(detached.leaf.names).toEqual(["C"]);
+
+    leaf.remove();
   });
 });

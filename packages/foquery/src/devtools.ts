@@ -2,9 +2,9 @@
  * Copyright (c) Microsoft Corporation. All rights reserved.
  * Licensed under the MIT License.
  */
-import * as Types from "./types";
-import { FoQueryRootNode } from "./foquery-root-node";
-import { FoQueryRequest } from "./foquery-request";
+import * as Types from "./types.js";
+import { FoQueryRootNode } from "./foquery-root-node.js";
+import { FoQueryRequest } from "./foquery-request.js";
 
 export type FoQueryDevtoolsOption = boolean | string;
 
@@ -23,7 +23,14 @@ export function enableFoQueryDevtools(
 
   return () => {
     devtoolsRoots.delete(rootNode.root);
-    delete (rootNode.root.window as unknown as Record<string, unknown>)[globalName];
+    const win = rootNode.root.window as unknown as Record<string, unknown>;
+    // Another root may have been enabled under the same name since.
+    if (win[globalName] === rootNode) delete win[globalName];
+    const active = win.__FOQUERY_ACTIVE_REQUEST__ as { _root?: Types.RootNode } | undefined;
+    if (active?._root === rootNode.root) {
+      // Don't keep the disposed root's request (and through it, the root's tree) reachable.
+      delete win.__FOQUERY_ACTIVE_REQUEST__;
+    }
   };
 }
 

@@ -3,11 +3,10 @@
  * Licensed under the MIT License.
  */
 import * as React from "react";
-import { useEffect, useMemo, useRef } from "react";
-import { FoQueryRootNode } from "foquery";
+import { useEffect } from "react";
 import { enableFoQueryDevtools } from "foquery/devtools";
-import { FoQueryContext, FoQueryContextProps } from "./foquery-context";
-import type { FoQueryProviderProps } from "./foquery-provider";
+import { FoQueryContext, useFoQueryRoot } from "./foquery-context.js";
+import type { FoQueryProviderProps } from "./foquery-provider.js";
 
 export function FoQueryProvider({
   window: win,
@@ -15,33 +14,12 @@ export function FoQueryProvider({
   devtools,
   children,
 }: FoQueryProviderProps) {
-  const rootNodeRef = useRef<FoQueryRootNode | null>(null);
-
-  if (!rootNodeRef.current) {
-    rootNodeRef.current = new FoQueryRootNode(win, rootName);
-  }
-
-  const rootNode = rootNodeRef.current;
-  const root = rootNode.root;
+  const { rootNode, contextProps } = useFoQueryRoot(win, rootName);
 
   useEffect(() => {
     if (!devtools) return;
     return enableFoQueryDevtools(rootNode, devtools);
   }, [devtools, rootNode]);
-
-  const contextProps = useMemo<FoQueryContextProps>(
-    () => ({
-      root,
-      node: root,
-      appendParent: (child) => rootNode.appendParent(child),
-      appendLeaf: (leaf, element) => rootNode.appendLeaf(leaf, element),
-      query: (xpath) => rootNode.query(xpath),
-      requestFocus: (xpath, options) => rootNode.requestFocus(xpath, options),
-      subscribe: root.subscribe,
-      notify: root.notify,
-    }),
-    [root, rootNode],
-  );
 
   return <FoQueryContext.Provider value={contextProps}>{children}</FoQueryContext.Provider>;
 }

@@ -4,11 +4,9 @@
  */
 import type { Types } from "foquery";
 import { FoQueryRootNode, FoQueryParentNode, FoQueryLeafNode } from "foquery";
-import { FoQueryDOMParent, FoQueryDOMLeaf } from "./foquery-dom-parent";
+import { FoQueryDOMParent, FoQueryDOMLeaf, rootBindings } from "./foquery-dom-parent.js";
 
 const ROOT_ATTR = "data-foquery-root";
-const PARENT_ATTR = "data-foquery-parent";
-const LEAF_ATTR = "data-foquery-leaf";
 
 export class FoQueryDOMRoot {
   private _rootNode: FoQueryRootNode;
@@ -26,6 +24,7 @@ export class FoQueryDOMRoot {
     this._element = element;
     this._rootNode = new FoQueryRootNode(win, rootName);
     this.root = this._rootNode.root;
+    rootBindings.set(this.root.xmlDoc, { container: element, bindings: new Map() });
 
     element.setAttribute(ROOT_ATTR, rootName ?? "Root");
     (element as HTMLElement & { __foQueryRoot: FoQueryDOMRoot }).__foQueryRoot = this;
@@ -33,8 +32,8 @@ export class FoQueryDOMRoot {
     this._observer = new MutationObserver((mutations) => {
       for (const mutation of mutations) {
         mutation.removedNodes.forEach((node) => {
-          if (node instanceof HTMLElement) {
-            this._handleRemovedSubtree(node);
+          if (node.nodeType === Node.ELEMENT_NODE) {
+            this._handleRemovedSubtree(node as Element);
           }
         });
       }
@@ -49,39 +48,32 @@ export class FoQueryDOMRoot {
     return new FoQueryDOMParent(element, child, this.root);
   }
 
-  public appendLeaf(element: HTMLElement, names: string[], focus?: () => boolean): FoQueryDOMLeaf {
+  public appendLeaf(
+    element: HTMLElement,
+    names: readonly string[],
+    focus?: () => boolean,
+  ): FoQueryDOMLeaf {
     const leaf = new FoQueryLeafNode(names, this.root, focus);
     this._rootNode.appendLeaf(leaf, element);
     return new FoQueryDOMLeaf(element, leaf);
   }
 
-  private _handleRemovedSubtree(element: HTMLElement): void {
+  private _handleRemovedSubtree(element: Element): void {
     // Moved within the root (removed and re-inserted before the observer ran).
     if (this._element.contains(element)) return;
 
-    // Leaves first: removing a parent does not detach its leaves' focus listeners.
-    const leafElements = Array.from(element.querySelectorAll(`[${LEAF_ATTR}]`));
-    if (element.hasAttribute(LEAF_ATTR)) leafElements.unshift(element);
-    leafElements.forEach((leafEl) => {
-      (
-        leafEl as HTMLElement & { __foQueryDOMLeaf?: { remove: () => void } }
-      ).__foQueryDOMLeaf?.remove();
-    });
-
-    if (element.hasAttribute(PARENT_ATTR)) {
-      this._detachParentElement(element);
+    const bindings = rootBindings.get(this.root.xmlDoc)?.bindings;
+    if (!bindings?.size) return;
+    // Collect before notifying subscribers. An element's attributes only reflect its last binding.
+    const removed = bindings.get(element)?.slice() ?? [];
+    if (element.firstElementChild) {
+      const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_ELEMENT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const entries = bindings.get(node as Element);
+        if (entries) removed.push(...entries);
+      }
     }
-    element.querySelectorAll(`[${PARENT_ATTR}]`).forEach((parentEl) => {
-      this._detachParentElement(parentEl as HTMLElement);
-    });
-  }
-
-  private _detachParentElement(element: HTMLElement): void {
-    const binding = (element as HTMLElement & { __foQueryParent?: { remove: () => void } })
-      .__foQueryParent;
-    if (binding) {
-      binding.remove();
-    }
+    for (let i = removed.length - 1; i >= 0; i--) removed[i].remove();
   }
 
   public query(xpath: string): Types.XmlElement[] {
@@ -100,7 +92,14 @@ export class FoQueryDOMRoot {
     this._disposed = true;
 
     this._observer.disconnect();
-    this._element.removeAttribute(ROOT_ATTR);
-    delete (this._element as HTMLElement & { __foQueryRoot?: FoQueryDOMRoot }).__foQueryRoot;
+    this._rootNode.dispose();
+    const registry = rootBindings.get(this.root.xmlDoc);
+    rootBindings.delete(this.root.xmlDoc);
+    registry?.bindings.forEach((entries) => entries.forEach((binding) => binding.remove()));
+    const element = this._element as HTMLElement & { __foQueryRoot?: FoQueryDOMRoot };
+    if (element.__foQueryRoot === this) {
+      element.removeAttribute(ROOT_ATTR);
+      delete element.__foQueryRoot;
+    }
   }
 }
