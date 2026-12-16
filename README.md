@@ -164,9 +164,19 @@ pnpm exec playwright install chromium
 pnpm dev          # start example app
 pnpm all          # format → lint → typecheck → build → test
 pnpm test         # run all tests
-pnpm release      # interactive release (bump version, publish to npm)
+pnpm release      # prepare a local version commit and tag (does not publish)
 pnpm graph        # Nx dependency graph
 ```
+
+## Releases
+
+For each of `foquery`, `foquery-react`, and `foquery-dom`, configure an [npm trusted publisher](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions: owner `microsoft`, repository `foquery`, workflow `release.yml`, environment `npm`. Allow direct `npm publish`. No npm token is needed. Restrict the GitHub `npm` environment to release tags and protect `v*` tags against unauthorized creation or changes.
+
+1. Run `pnpm release` in a clean checkout to bump all three packages and the DevTools manifest, commit, and create a local `vX.Y.Z` tag.
+2. Get the version commit onto `main`. If the change was squashed or rebased, recreate the **local** tag on the merged commit before pushing it.
+3. Push just that tag with `git push origin refs/tags/vX.Y.Z`, substituting the release version.
+
+The [release workflow](.github/workflows/release.yml) verifies the tag and versions, builds and tests the tagged commit, and publishes the three packages with npm provenance. It then creates a GitHub Release with generated notes and the DevTools ZIP. If publishing stops partway through, rerun the failed jobs: packages already published with identical contents are skipped.
 
 ## Contributing
 

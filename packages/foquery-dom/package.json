@@ -3,6 +3,11 @@
   "version": "0.0.4",
   "description": "Vanilla DOM bindings for foquery",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/microsoft/foquery.git",
+    "directory": "packages/foquery-dom"
+  },
   "type": "module",
   "main": "./dist/cjs/index.js",
   "module": "./dist/index.js",

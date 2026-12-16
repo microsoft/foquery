@@ -5,6 +5,8 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { execSync } from "node:child_process";
+import console from "node:console";
+import process from "node:process";
 import { createInterface } from "node:readline";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,7 +44,15 @@ function bumpVersion(current, bump) {
   if (bump === "minor") version = `${major}.${minor + 1}.0`;
   if (bump === "major") version = `${major + 1}.0.0`;
 
-  // The same version must work for both npm and the Chrome extension manifest.
+  const [a, b, c] = parseVersion(version);
+  if ((a - major || b - minor || c - patch) <= 0) {
+    throw new Error(`Version must be greater than ${current}`);
+  }
+  return version;
+}
+
+// The same version must work for both npm and the Chrome extension manifest.
+function parseVersion(version) {
   const parts = version.split(".");
   if (
     parts.length !== 3 ||
@@ -50,14 +60,23 @@ function bumpVersion(current, bump) {
   ) {
     throw new Error(`Invalid version: ${version}`);
   }
-  const [a, b, c] = parts.map(Number);
-  if ((a - major || b - minor || c - patch) <= 0) {
-    throw new Error(`Version must be greater than ${current}`);
-  }
-  return version;
+  return parts.map(Number);
 }
 
 const manifest = "packages/foquery-devtools/src/manifest.json";
+
+function checkTag(tag) {
+  const version = currentVersion();
+  parseVersion(version);
+  if (tag !== `v${version}`) {
+    throw new Error(`Expected tag v${version}, got ${tag}`);
+  }
+  for (const path of [...packages, manifest]) {
+    if (readJson(path).version !== version) {
+      throw new Error(`${path} must have version ${version} for ${tag}`);
+    }
+  }
+}
 
 function updatePackageVersions(newVersion) {
   for (const pkgPath of packages) {
@@ -91,6 +110,11 @@ async function prompt(question) {
 }
 
 async function main() {
+  if (process.argv[2] === "--check-tag") {
+    checkTag(process.argv[3]);
+    return;
+  }
+
   const current = currentVersion();
   console.log(`Current version: ${current}`);
 
@@ -112,40 +136,18 @@ async function main() {
   console.log(`\nBumping to ${newVersion}:`);
   updatePackageVersions(newVersion);
 
-  // Run full pipeline
-  console.log("\nRunning full pipeline...");
   run("pnpm install --lockfile-only");
-  run("pnpm prepublish:packages");
+  const releaseFiles = [...packages, manifest, "pnpm-lock.yaml"].join(" ");
+  run(`pnpm exec prettier --write ${releaseFiles}`);
 
-  // Commit and tag
-  run(`git add ${packages.join(" ")} ${manifest} pnpm-lock.yaml`);
-  run(`git commit -m "v${newVersion}"`);
-  run(`git tag v${newVersion}`);
+  const tag = `v${newVersion}`;
+  checkTag(tag);
+  run(`git add ${releaseFiles}`);
+  run(`git commit -m "${tag}"`);
+  run(`git tag ${tag}`);
 
-  // Confirm publish
-  const confirmPublish = await prompt(
-    `\nPublish foquery, foquery-react, foquery-dom@${newVersion} to npm? (y/N) `,
-  );
-
-  if (confirmPublish.toLowerCase() !== "y") {
-    console.log(
-      "Skipped publish. Commit and tag are ready. Run 'git push && git push --tags' when ready.",
-    );
-    process.exit(0);
-  }
-
-  // Publish
-  run("pnpm --filter foquery publish");
-  run("pnpm --filter foquery-react publish");
-  run("pnpm --filter foquery-dom publish");
-
-  // Push
-  const confirmPush = await prompt("\nPush commit and tag to origin? (y/N) ");
-  if (confirmPush.toLowerCase() === "y") {
-    run("git push && git push --tags");
-  }
-
-  console.log(`\nReleased v${newVersion}`);
+  console.log(`\nPrepared ${tag} locally. Pushing the tag triggers publication to npm.`);
+  console.log(`Once the tagged commit is on origin/main, run: git push origin refs/tags/${tag}`);
 }
 
 main().catch((err) => {

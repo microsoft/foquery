@@ -1,0 +1,108 @@
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions: {}
+
+concurrency: release-${{ github.ref }}
+
+jobs:
+  build:
+    if: github.repository == 'microsoft/foquery' && !github.event.deleted
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+
+      - name: Verify release commit and versions
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "::error::The release commit must be on main."
+            exit 1
+          }
+          node scripts/release.mjs --check-tag "$GITHUB_REF_NAME"
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+
+      - name: Validate, build, and test
+        run: |
+          pnpm prepublish:packages
+          git diff --exit-code HEAD
+
+      - name: Pack release artifacts
+        run: |
+          mkdir release
+          pnpm --filter foquery --filter foquery-react --filter foquery-dom pack --pack-destination "$PWD/release"
+          cp packages/foquery-devtools/foquery-devtools.zip release/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+
+      - name: Publish to npm with trusted publishing
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for name in foquery foquery-react foquery-dom; do
+            file="./$name-$version.tgz"
+            # A rerun after a partial publish must not silently accept different bytes.
+            if integrity=$(npm view "$name@$version" dist.integrity 2>/dev/null); then
+              if [[ "$integrity" != "sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)" ]]; then
+                echo "::error::$name@$version already exists with different contents."
+                exit 1
+              fi
+              echo "$name@$version is already published."
+              continue
+            fi
+            npm publish "$file" --access public --provenance --ignore-scripts
+          done
+
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" foquery-devtools.zip \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes

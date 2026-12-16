@@ -3,6 +3,11 @@
   "version": "0.0.4",
   "description": "React bindings for foquery",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/microsoft/foquery.git",
+    "directory": "packages/foquery-react"
+  },
   "type": "module",
   "main": "./dist/cjs/index.js",
   "module": "./dist/index.js",
