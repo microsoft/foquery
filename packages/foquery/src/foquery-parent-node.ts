@@ -3,9 +3,11 @@
  * Licensed under the MIT License.
  */
 import * as Types from "./types.js";
-import { FoQueryLeafNode, propagateFocus } from "./foquery-leaf-node.js";
+import { FoQueryLeafNode } from "./foquery-leaf-node.js";
+import { propagateFocus } from "./focus-history.js";
 import { FoQueryRequest } from "./foquery-request.js";
-import { evaluateXPath } from "./xpath-eval.js";
+import { evaluateXPath, queryHistory } from "./xpath-eval.js";
+import { ownership } from "./dom-ownership.js";
 
 export class FoQueryParentNode implements Types.FoQueryParentNode {
   private _root: Types.RootNode;
@@ -13,6 +15,8 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
   private _xmlElement: Types.XmlElement;
 
   public readonly node: Types.ParentNode;
+  public readonly history: Types.History = (...args) =>
+    queryHistory(this._root, this._xmlElement, ...args);
 
   public get xmlElement(): Element {
     return this._xmlElement;
@@ -21,7 +25,7 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
   constructor(
     name: string,
     root: Types.RootNode,
-    options?: {
+    options?: Types.HistoryOptions & {
       focus?: string;
       arbiter?: (candidates: Types.XmlElement[]) => Types.XmlElement;
     },
@@ -37,6 +41,9 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
     xmlElement.foQueryParentNode = this.node = {
       xmlElement,
       name,
+      history: this.history,
+      historyLimit: options?.historyLimit,
+      allowHistoryDuplicates: options?.allowHistoryDuplicates,
       parent: undefined,
       children: new Set(),
       leafs: new Set(),
@@ -45,6 +52,10 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
       checkCallbacks: new Set(),
       lastFocused: undefined,
     };
+  }
+
+  public bindRegion(region: Element | ((target: Node) => boolean)): () => void {
+    return ownership(this._root).bindRegion(this.node, region);
   }
 
   public appendParent(child: FoQueryParentNode): void {
@@ -117,7 +128,7 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
     parent.children.add(this.node);
     this.node.parent = parent;
     // Children can receive focus before their parents mount (e.g. React autoFocus).
-    propagateFocus(this.node);
+    propagateFocus(this.node, this.node.lastFocusedElement);
     this._root.notify(this.node);
   }
 

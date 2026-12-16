@@ -14,7 +14,20 @@ export interface LeafNode {
   lastFocused: number | undefined;
 }
 
-export interface ParentNode {
+export interface HistoryOptions {
+  historyLimit?: number;
+  allowHistoryDuplicates?: boolean;
+}
+
+export type History = (
+  xpath?: string,
+  includeChildren?: boolean,
+  descending?: boolean,
+  limit?: number,
+) => Element[];
+
+export interface ParentNode extends HistoryOptions {
+  readonly history: History;
   name: string;
   xmlElement: XmlElement;
   parent: ParentNode | undefined;
@@ -24,6 +37,7 @@ export interface ParentNode {
   arbiter?: (candidates: XmlElement[]) => XmlElement;
   checkCallbacks: Set<CheckCallback>;
   lastFocused: number | undefined;
+  lastFocusedElement?: WeakRef<Element>;
   iframeDelegateFocus?: (xpath: string, options?: RequestFocusOptions) => DelegatedRequest;
 }
 
@@ -63,7 +77,9 @@ export interface RequestFocusOptions {
 
 export interface FoQueryParentNode {
   readonly node: ParentNode;
+  readonly history: History;
   readonly xmlElement: Element;
+  bindRegion(region: Element | ((target: Node) => boolean)): () => void;
   appendParent(child: FoQueryParentNode): void;
   appendLeaf(leaf: FoQueryLeafNode, element: HTMLElement): void;
   query(xpath: string): XmlElement[];
@@ -83,7 +99,9 @@ export interface FoQueryLeafNode {
 
 export interface FoQueryRootNode {
   readonly root: RootNode;
+  readonly history: History;
   dispose(): void;
+  getParentForElement(target: EventTarget | null): ParentNode | undefined;
   appendParent(child: FoQueryParentNode): void;
   appendLeaf(leaf: FoQueryLeafNode, element: HTMLElement): void;
   query(xpath: string): XmlElement[];

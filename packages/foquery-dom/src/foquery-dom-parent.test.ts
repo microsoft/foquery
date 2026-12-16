@@ -6,6 +6,31 @@ import { describe, it, expect } from "vitest";
 import { FoQueryDOMRoot } from "./foquery-dom-root";
 
 describe("FoQueryDOMParent", () => {
+  it("resolves unregistered elements to the innermost bound region", () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const section = container.appendChild(document.createElement("section"));
+    const form = section.appendChild(document.createElement("form"));
+    const input = form.appendChild(document.createElement("input"));
+    const root = new FoQueryDOMRoot(container);
+    const panel = root.appendParent(section, "Panel");
+    const editor = panel.appendParent(form, "Editor");
+    try {
+      input.focus();
+      expect(editor.history()).toEqual([input]);
+      expect(panel.history()).toEqual([]);
+      expect(root.history("//Panel", true)).toEqual([input]);
+      expect(root.getParentForElement(input)).toBe(editor.node);
+      expect(root.getParentForElement(section)).toBe(panel.node);
+      editor.remove();
+      expect(root.history("//Panel", true)).toEqual([]);
+      expect(root.getParentForElement(input)).toBe(panel.node);
+      expect(root.getParentForElement(container)).toBeUndefined();
+    } finally {
+      root.dispose();
+      container.remove();
+    }
+  });
+
   it("creates and attaches a parent node", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);

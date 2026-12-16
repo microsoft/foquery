@@ -12,12 +12,12 @@ export class FoQueryRootNode extends BaseFoQueryRootNode {
   constructor(
     win: Window & typeof globalThis,
     rootName: string = "Root",
-    options?: {
+    options?: Types.HistoryOptions & {
       arbiter?: (candidates: Types.XmlElement[]) => Types.XmlElement;
       devtools?: FoQueryDevtoolsOption;
     },
   ) {
-    super(win, rootName, { arbiter: options?.arbiter });
+    super(win, rootName, options);
 
     if (options?.devtools) {
       this._disableDevtools = enableFoQueryDevtools(this, options.devtools);

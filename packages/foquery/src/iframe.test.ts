@@ -3128,10 +3128,12 @@ describe("FoQuery iframe support", () => {
         rootNode.appendParent(frame);
 
         try {
+          expect(rootNode.getParentForElement(iframe)).toBe(frame.node);
           frame.dispose();
           frame.remove();
           postMessageSpy.mockClear();
           rootNode.appendParent(frame);
+          expect(rootNode.getParentForElement(iframe)).toBeUndefined();
 
           expect(postMessageSpy).not.toHaveBeenCalled();
           expect(frame.node.iframeDelegateFocus).toBeUndefined();

@@ -15,14 +15,16 @@ export class FoQueryDOMRoot {
   private _disposed = false;
 
   public readonly root: Types.RootNode;
+  public readonly history: Types.History;
 
-  constructor(element: HTMLElement, rootName?: string) {
+  constructor(element: HTMLElement, rootName?: string, options?: Types.HistoryOptions) {
     const win = element.ownerDocument.defaultView;
     if (!win) {
       throw new Error("FoQueryDOMRoot: element must be attached to a document with a window");
     }
     this._element = element;
-    this._rootNode = new FoQueryRootNode(win, rootName);
+    this._rootNode = new FoQueryRootNode(win, rootName, options);
+    this.history = this._rootNode.history;
     this.root = this._rootNode.root;
     rootBindings.set(this.root.xmlDoc, { container: element, bindings: new Map() });
 
@@ -42,8 +44,13 @@ export class FoQueryDOMRoot {
     this._observer.observe(element, { childList: true, subtree: true });
   }
 
-  public appendParent(element: HTMLElement, name: string, focus?: string): FoQueryDOMParent {
-    const child = new FoQueryParentNode(name, this.root, focus ? { focus } : undefined);
+  public appendParent(
+    element: HTMLElement,
+    name: string,
+    focus?: string,
+    options?: Types.HistoryOptions,
+  ): FoQueryDOMParent {
+    const child = new FoQueryParentNode(name, this.root, { ...options, focus });
     this._rootNode.appendParent(child);
     return new FoQueryDOMParent(element, child, this.root);
   }
@@ -74,6 +81,10 @@ export class FoQueryDOMRoot {
       }
     }
     for (let i = removed.length - 1; i >= 0; i--) removed[i].remove();
+  }
+
+  public getParentForElement(target: EventTarget | null): Types.ParentNode | undefined {
+    return this._rootNode.getParentForElement(target);
   }
 
   public query(xpath: string): Types.XmlElement[] {

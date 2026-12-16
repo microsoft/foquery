@@ -4,7 +4,9 @@
  */
 import * as Types from "./types.js";
 import { RequestStatus } from "./consts.js";
-import { compareFocusRecency, hasFocusWithin, recordLeafFocus } from "./foquery-leaf-node.js";
+import { hasFocusWithin, recordLeafFocus } from "./foquery-leaf-node.js";
+import { compareFocusRecency, getFocusOrder, recordFocus } from "./focus-history.js";
+import { ownership } from "./dom-ownership.js";
 import { generateXPathSimplifications } from "./xpath-utils.js";
 import { evaluateXPath } from "./xpath-eval.js";
 import { reportError } from "./report-error.js";
@@ -399,6 +401,8 @@ export class FoQueryRequest implements Types.Request {
   }
 
   private _sortByLastFocused(candidates: Types.XmlElement[]): void {
+    // History already carries an explicit visit order, not the owners' recency.
+    if (candidates.some((element) => element.ownerDocument !== this._root.xmlDoc)) return;
     candidates.sort((a, b) =>
       compareFocusRecency(this._focusSources.get(b)!, this._focusSources.get(a)!),
     );
@@ -412,6 +416,14 @@ export class FoQueryRequest implements Types.Request {
     const candidates: Types.XmlElement[] = [];
 
     for (const xmlElement of elements) {
+      if (xmlElement.ownerDocument !== this._root.xmlDoc) {
+        const owner = ownership(this._root).find(xmlElement);
+        if (owner && typeof (xmlElement as HTMLElement).focus === "function") {
+          this._focusSources.set(xmlElement, owner);
+          candidates.push(xmlElement);
+        }
+        continue;
+      }
       const target = xmlElement.foQueryLeafNode ?? xmlElement.foQueryRemoteFrameRef;
       if (target) {
         if ("iframeElement" in target) {
@@ -465,19 +477,21 @@ export class FoQueryRequest implements Types.Request {
     const remote = xmlElement.foQueryRemoteFrameRef;
     const leaf = xmlElement.foQueryLeafNode;
     let ready: boolean;
-    if (remote) {
+    if (xmlElement.ownerDocument !== this._root.xmlDoc) {
+      ready = this._focusHistoryTarget(xmlElement as HTMLElement);
+    } else if (remote) {
       const frame = remote.iframeElement.deref();
       if (!frame) return false;
       ready = this._passesAllChecks(remote.iframeParentNode, frame);
     } else if (leaf) {
       const el = leaf.element.deref();
       if (!el) return false;
-      const previousFocus = leaf.lastFocused;
+      const previousFocus = getFocusOrder(leaf);
       ready = this._passesAllChecks(leaf, el) && this._tryFocusLeaf(leaf, el);
       // Background documents can update activeElement without delivering focusin.
       // Record only verified focus, without replaying events to application listeners.
-      if (ready && leaf.parent && leaf.lastFocused === previousFocus && hasFocusWithin(el)) {
-        recordLeafFocus(leaf);
+      if (ready && leaf.parent && getFocusOrder(leaf) === previousFocus && hasFocusWithin(el)) {
+        recordLeafFocus(leaf, this._root);
       }
     } else {
       return false;
@@ -501,6 +515,32 @@ export class FoQueryRequest implements Types.Request {
     }
     if (remote) this._delegateRemoteFocus(remote);
     else this._resolve(RequestStatus.Succeeded);
+    return true;
+  }
+
+  private _focusHistoryTarget(el: HTMLElement): boolean {
+    const bindings = ownership(this._root);
+    const owner = bindings.find(el);
+    if (!el.isConnected || !owner || owner !== this._focusSources.get(el)) return false;
+    // Honor registered checks and focus overrides, but restore a focused descendant itself.
+    let leaf: Types.LeafNode | undefined;
+    for (const candidate of owner.leafs) {
+      const container = candidate.element.deref();
+      if (container?.contains(el) && (!leaf || leaf.element.deref()?.contains(container))) {
+        leaf = candidate;
+      }
+    }
+    const previousFocus = getFocusOrder(owner);
+    if (!this._passesAllChecks(leaf ?? owner, el)) return false;
+    const exact = leaf?.element.deref() === el ? leaf : undefined;
+    if (!this._tryFocusLeaf(exact, el)) return false;
+    if (getFocusOrder(owner) === previousFocus && hasFocusWithin(el)) {
+      if (exact) recordLeafFocus(exact, this._root);
+      else {
+        recordFocus(owner, el);
+        bindings.remember(owner, el);
+      }
+    }
     return true;
   }
 
@@ -553,10 +593,10 @@ export class FoQueryRequest implements Types.Request {
   }
 
   /** Failed focus attempts are retried like failing checks. */
-  private _tryFocusLeaf(leaf: Types.LeafNode, el: HTMLElement): boolean {
+  private _tryFocusLeaf(leaf: Types.LeafNode | undefined, el: HTMLElement): boolean {
     if (!this._resolve) return false;
     try {
-      if (leaf.focus) {
+      if (leaf?.focus) {
         // Mark own focus before the callback so that any .focus() call inside
         // the callback (on a child element) is recognized as ours and doesn't
         // trigger a "focus-moved" cancellation.
@@ -706,7 +746,9 @@ export class FoQueryRequest implements Types.Request {
   private _recordPendingCheck(xmlEl: Types.XmlElement): void {
     const leaf = xmlEl.foQueryLeafNode;
     const remote = xmlEl.foQueryRemoteFrameRef;
-    const key = remote ? `${remote.frameId}:${remote.childXPath}` : leaf!.names.join(",");
+    const key = remote
+      ? `${remote.frameId}:${remote.childXPath}`
+      : (leaf?.names.join(",") ?? xmlEl.tagName);
     if (this._pendingCheckKeys.has(key)) return;
     this._pendingCheckKeys.add(key);
     this.diagnostics!.events.push({

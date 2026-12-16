@@ -12,9 +12,14 @@ export function FoQueryProvider({
   window: win,
   rootName,
   devtools,
+  historyLimit,
+  allowHistoryDuplicates,
   children,
 }: FoQueryProviderProps) {
-  const { rootNode, contextProps } = useFoQueryRoot(win, rootName);
+  const { rootNode, contextProps } = useFoQueryRoot(win, rootName, {
+    historyLimit,
+    allowHistoryDuplicates,
+  });
 
   useEffect(() => {
     if (!devtools) return;

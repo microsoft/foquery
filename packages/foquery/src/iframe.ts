@@ -145,6 +145,7 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
   private _childRootName: string | undefined;
   private _connected = false;
   private _disposed = false;
+  private _unbindRegion?: () => void;
 
   public readonly iframe: HTMLIFrameElement;
 
@@ -184,6 +185,7 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
   public override _attach(parent: Types.ParentNode): void {
     this._connect();
     super._attach(parent);
+    if (this._connected) this._unbindRegion ??= this.bindRegion(this.iframe);
   }
 
   /** Detaches the node; it reconnects to the iframe when appended again. */
@@ -214,6 +216,8 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
   private _disconnect(): void {
     if (!this._connected) return;
     this._connected = false;
+    this._unbindRegion?.();
+    this._unbindRegion = undefined;
 
     this._frameRoot.window.removeEventListener("message", this._onMessage);
     // Keep the entries until their promise handlers answer the still-live child.

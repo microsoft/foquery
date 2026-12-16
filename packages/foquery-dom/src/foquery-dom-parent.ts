@@ -54,7 +54,9 @@ export function detachMovedParent(element: BoundElement): void {
 }
 
 export class FoQueryDOMParent {
+  public readonly history: Types.History;
   private _coreNode: FoQueryParentNode;
+  private _unbind: () => void;
   private _root: Types.RootNode;
   private _element: BoundElement;
 
@@ -67,6 +69,8 @@ export class FoQueryDOMParent {
     this._element = element;
     this._root = root;
     this._coreNode = coreNode;
+    this.history = coreNode.history;
+    this._unbind = coreNode.bindRegion(element);
 
     detachMovedParent(element);
     element.setAttribute(PARENT_ATTR, coreNode.node.name);
@@ -82,8 +86,13 @@ export class FoQueryDOMParent {
     }
   }
 
-  public appendParent(element: HTMLElement, name: string, focus?: string): FoQueryDOMParent {
-    const child = new FoQueryParentNode(name, this._root, focus ? { focus } : undefined);
+  public appendParent(
+    element: HTMLElement,
+    name: string,
+    focus?: string,
+    options?: Types.HistoryOptions,
+  ): FoQueryDOMParent {
+    const child = new FoQueryParentNode(name, this._root, { ...options, focus });
     this._coreNode.appendParent(child);
     return new FoQueryDOMParent(element, child, this._root);
   }
@@ -100,6 +109,7 @@ export class FoQueryDOMParent {
 
   public remove(): void {
     untrackBinding(this._root.xmlDoc, this._element, this);
+    this._unbind();
     this._coreNode.remove();
 
     if (this._element.__foQueryParent?.node === this.node) {

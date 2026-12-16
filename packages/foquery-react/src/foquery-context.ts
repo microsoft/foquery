@@ -9,6 +9,8 @@ import { FoQueryRootNode, type FoQueryParentNode, type FoQueryLeafNode } from "f
 export interface FoQueryContextProps {
   root: Types.RootNode;
   node: Types.ParentNode;
+  history: Types.History;
+  getParentForElement: (target: EventTarget | null) => Types.ParentNode | undefined;
   appendParent: (child: FoQueryParentNode) => void;
   appendLeaf: (leaf: FoQueryLeafNode, element: HTMLElement) => void;
   query: (xpath: string) => Types.XmlElement[];
@@ -21,13 +23,19 @@ export interface FoQueryContextProps {
 
 export const FoQueryContext = React.createContext<FoQueryContextProps | undefined>(undefined);
 
-export function useFoQueryRoot(win: Window & typeof globalThis, rootName = "Root") {
+export function useFoQueryRoot(
+  win: Window & typeof globalThis,
+  rootName = "Root",
+  options?: Types.HistoryOptions,
+) {
   const provider = React.useMemo(() => {
-    const rootNode = new FoQueryRootNode(win, rootName);
+    const rootNode = new FoQueryRootNode(win, rootName, options);
     const { root } = rootNode;
     const contextProps: FoQueryContextProps = {
       root,
       node: root,
+      history: rootNode.history,
+      getParentForElement: (target) => rootNode.getParentForElement(target),
       appendParent: (child) => rootNode.appendParent(child),
       appendLeaf: (leaf, element) => rootNode.appendLeaf(leaf, element),
       query: (xpath) => rootNode.query(xpath),
@@ -38,6 +46,10 @@ export function useFoQueryRoot(win: Window & typeof globalThis, rootName = "Root
     };
     return { rootNode, contextProps };
   }, [win, rootName]);
+  React.useLayoutEffect(() => {
+    provider.rootNode.root.historyLimit = options?.historyLimit;
+    provider.rootNode.root.allowHistoryDuplicates = options?.allowHistoryDuplicates;
+  }, [provider, options?.historyLimit, options?.allowHistoryDuplicates]);
   React.useLayoutEffect(() => () => provider.rootNode.dispose(), [provider]);
   return provider;
 }

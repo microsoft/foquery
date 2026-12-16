@@ -2,12 +2,125 @@
  * Copyright (c) Microsoft Corporation. All rights reserved.
  * Licensed under the MIT License.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { FoQueryRootNode } from "./foquery-root-node";
 import { FoQueryParentNode } from "./foquery-parent-node";
 import { FoQueryLeafNode } from "./foquery-leaf-node";
 
 describe("Tree building and XPath queries", () => {
+  it("merges only direct visits in focus order before applying the history limit and index", () => {
+    const root = new FoQueryRootNode(window);
+    const chat = new FoQueryParentNode("Chat", root.root);
+    const messages = new FoQueryParentNode("Messages", root.root);
+    root.appendParent(chat);
+    chat.appendParent(messages);
+    const container = document.body.appendChild(document.createElement("div"));
+    const direct = container.appendChild(document.createElement("button"));
+    const list = container.appendChild(document.createElement("section"));
+    const first = list.appendChild(document.createElement("button"));
+    const second = list.appendChild(document.createElement("button"));
+    const unbindChat = chat.bindRegion(container);
+    const unbindMessages = messages.bindRegion(list);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+    try {
+      first.focus();
+      direct.focus();
+      second.focus();
+      expect(root.history()).toEqual([]);
+      expect(chat.history()).toEqual([direct]);
+      expect(messages.history()).toEqual([second, first]);
+      expect(root.query("history(//Chat/Messages, false, true, 10)[2]")).toEqual([first]);
+      expect(chat.query("history(./Messages, false(), true(), 1)[2]")).toEqual([]);
+      expect(root.history("//Chat", true, false, 2)).toEqual([first, direct]);
+      expect(root.query(`history(//Chat[contains('x,y', ',')] | //Messages, true)`)).toEqual([
+        second,
+        direct,
+        first,
+      ]);
+      expect(root.query("history(//Messages, false, true, 3)[0]")).toEqual([]);
+      expect(root.query("history(//Messages, invalid)")).toEqual([]);
+      expect(root.query("//Chat[@lastFocused]/Messages[@lastFocused]")).toHaveLength(1);
+      expect(root.query("//Chat/Messages/*")).toHaveLength(0);
+      first.focus();
+      expect(root.root.history(".", true)).toEqual([first, second, direct]);
+    } finally {
+      clock.mockRestore();
+      unbindMessages();
+      unbindChat();
+      container.remove();
+    }
+  });
+
+  it("caps each parent's history and records a registered leaf visit only once per event", () => {
+    const root = new FoQueryRootNode(window, "Root", { historyLimit: 2 });
+    const panel = new FoQueryParentNode("Panel", root.root, {
+      historyLimit: 3,
+      allowHistoryDuplicates: true,
+    });
+    root.appendParent(panel);
+    const section = document.body.appendChild(document.createElement("div"));
+    const unbind = panel.bindRegion(section);
+    const first = section.appendChild(document.createElement("button"));
+    const second = section.appendChild(document.createElement("button"));
+    const leaf = new FoQueryLeafNode(["First", "Alias"], root.root);
+    panel.appendLeaf(leaf, first);
+    try {
+      first.focus();
+      second.focus();
+      first.focus();
+      expect(panel.history()).toEqual([first, second, first]);
+      second.focus();
+      expect(panel.history()).toEqual([second, first, second]);
+      panel.node.allowHistoryDuplicates = false;
+      panel.node.historyLimit = undefined;
+      const third = section.appendChild(document.createElement("button"));
+      third.focus();
+      expect(panel.history()).toEqual([third, second]);
+      panel.node.historyLimit = 0;
+      first.focus();
+      expect(panel.history()).toEqual([]);
+    } finally {
+      leaf.remove();
+      unbind();
+      section.remove();
+    }
+  });
+
+  it("prunes collected, unmounted and reparented elements even outside the result limit", () => {
+    const root = new FoQueryRootNode(window);
+    const parent = new FoQueryParentNode("Panel", root.root);
+    root.appendParent(parent);
+    const panel = document.body.appendChild(document.createElement("div"));
+    const unbind = parent.bindRegion(panel);
+    const [removed, moved, collected, live] = Array.from({ length: 4 }, () => {
+      const button = panel.appendChild(document.createElement("button"));
+      button.focus();
+      return button;
+    });
+    try {
+      removed.remove();
+      document.body.appendChild(moved);
+      const deref = WeakRef.prototype.deref;
+      const spy = vi.spyOn(WeakRef.prototype, "deref").mockImplementation(function (
+        this: WeakRef<object>,
+      ) {
+        const target = deref.call(this);
+        return target === collected ? undefined : target;
+      });
+      try {
+        expect(parent.history(".", false, true, 1)).toEqual([live]);
+      } finally {
+        spy.mockRestore();
+      }
+      panel.append(removed, moved);
+      expect(parent.history()).toEqual([live]);
+    } finally {
+      unbind();
+      moved.remove();
+      panel.remove();
+    }
+  });
+
   it("queries leaf nodes by name using XPath", () => {
     const rootNode = new FoQueryRootNode(window);
 

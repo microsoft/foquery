@@ -74,6 +74,35 @@ export function mapXPathBranches(xpath: string, map: (path: string) => string): 
   return result;
 }
 
+/** Parse only the outer call. XPath itself handles the selector, including nested calls. */
+export function parseHistoryExpression(xpath: string) {
+  const start = /^\s*history\s*\(/.exec(xpath);
+  if (!start) return;
+  let from = start[0].length;
+  let end = -1;
+  const args: string[] = [];
+  scanXPath(xpath, (index, char, depth) => {
+    if (end !== -1 || depth !== 1 || (char !== "," && char !== ")")) return;
+    args.push(xpath.slice(from, index).trim());
+    from = index + 1;
+    if (char === ")") end = from;
+  });
+  if (end === -1 || !args[0] || args.length > 4) return;
+  const suffix = /^\s*(?:\[\s*(\d+)\s*\])?\s*$/.exec(xpath.slice(end));
+  if (!suffix) return;
+  const [selector, children = "false", descending = "true", limit] = args;
+  const boolean = /^(?:true|false)(?:\(\))?$/;
+  if (!boolean.test(children) || !boolean.test(descending)) return;
+  if (limit !== undefined && !/^\d+$/.test(limit)) return;
+  return {
+    selector,
+    includeChildren: children.startsWith("true"),
+    descending: descending.startsWith("true"),
+    limit: limit === undefined ? Infinity : Number(limit),
+    index: suffix[1] === undefined ? undefined : Number(suffix[1]) - 1,
+  };
+}
+
 export function splitXPathExpressions(xpath: string): string[] {
   const result: string[] = [];
   let start = 0;

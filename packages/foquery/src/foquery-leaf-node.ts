@@ -3,15 +3,18 @@
  * Licensed under the MIT License.
  */
 import * as Types from "./types.js";
+import { ownership } from "./dom-ownership.js";
+import { recordFocus } from "./focus-history.js";
 
 export class FoQueryLeafNode implements Types.FoQueryLeafNode {
   private _root: Types.RootNode;
   private _parent: Types.ParentNode | undefined;
   private _element: HTMLElement | undefined;
+  private _unbind?: () => void;
   private _attached = false;
 
   public readonly leaf: Types.LeafNode;
-  public readonly onFocusIn: () => void;
+  public readonly onFocusIn: (event?: Event) => void;
 
   constructor(inputNames: readonly string[], root: Types.RootNode, focus?: () => boolean) {
     this._root = root;
@@ -28,7 +31,7 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
       checkCallbacks: new Set(),
     };
 
-    this.onFocusIn = () => recordLeafFocus(this.leaf);
+    this.onFocusIn = (event) => recordLeafFocus(this.leaf, this._root, event);
   }
 
   public registerCheck(callback: Types.CheckCallback): () => void {
@@ -111,6 +114,7 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
 
     this.leaf.parent = parent;
     parent.leafs.add(this.leaf);
+    this._unbind = ownership(this._root).bindElement(element, parent);
 
     for (const name of this.leaf.names) {
       const xmlElement = this._createXmlElement(name);
@@ -118,7 +122,7 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
       parent.xmlElement.appendChild(xmlElement);
     }
 
-    if (hasFocusWithin(element)) this.onFocusIn();
+    if (hasFocusWithin(element)) recordLeafFocus(this.leaf, this._root, undefined, true);
 
     this._root.notify(this.leaf);
   }
@@ -128,6 +132,8 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
     this._attached = false;
 
     this._element?.removeEventListener("focusin", this.onFocusIn, true);
+    this._unbind?.();
+    this._unbind = undefined;
     this._element = undefined;
 
     if (this._parent) {
@@ -158,41 +164,33 @@ function uniqueNames(names: readonly string[]): string[] {
   return names.length > 1 ? Array.from(new Set(names)) : names.slice();
 }
 
-// Keep public timestamps in epoch milliseconds while ordering synchronous focus changes.
-type FocusSource = Pick<Types.LeafNode, "lastFocused">;
-const focusOrder = new WeakMap<FocusSource, number>();
-let nextFocusOrder = 0;
-
-export function compareFocusRecency(a: FocusSource, b: FocusSource): number {
-  const difference = (a.lastFocused ?? 0) - (b.lastFocused ?? 0);
-  if (difference || a.lastFocused === undefined || b.lastFocused === undefined) return difference;
-  return (focusOrder.get(a) ?? 0) - (focusOrder.get(b) ?? 0);
-}
-
-export function propagateFocus(node: Types.LeafNode | Types.ParentNode): void {
-  if (node.lastFocused === undefined) return;
-  const order = focusOrder.get(node) ?? 0;
-  for (let p = node.parent; p; p = p.parent) {
-    if (p.lastFocused !== undefined && compareFocusRecency(p, node) >= 0) break;
-    p.lastFocused = node.lastFocused;
-    focusOrder.set(p, order);
-    p.xmlElement.setAttribute("lastFocused", String(node.lastFocused));
-  }
-}
-
-export function recordLeafFocus(leaf: Types.LeafNode): void {
-  const lastFocused = Date.now();
-  leaf.lastFocused = lastFocused;
-  focusOrder.set(leaf, ++nextFocusOrder);
-  propagateFocus(leaf);
-  for (const xmlElement of leaf.xmlElements.values()) {
-    xmlElement.setAttribute("lastFocused", String(lastFocused));
+export function recordLeafFocus(
+  leaf: Types.LeafNode,
+  root: Types.RootNode,
+  event?: Event,
+  attaching = false,
+): void {
+  const element = leaf.element.deref();
+  if (!element) return;
+  const target = focusedElementWithin(element) ?? element;
+  const alreadyRecorded = attaching && leaf.parent?.lastFocusedElement?.deref() === target;
+  recordFocus(leaf, target);
+  if (leaf.parent && !alreadyRecorded) {
+    const bindings = ownership(root);
+    // React can attach an auto-focused leaf before its containing subtree.
+    const owner =
+      leaf.parent.xmlElement.getRootNode() === root.xmlDoc ? bindings.find(target) : leaf.parent;
+    if (owner) bindings.remember(owner, target, event);
   }
 }
 
 export function hasFocusWithin(el: HTMLElement): boolean {
+  return !!focusedElementWithin(el);
+}
+
+function focusedElementWithin(el: HTMLElement): Element | undefined {
   // A detached element's root node is not a Document/ShadowRoot and has no activeElement.
   const rootNode = el.getRootNode() as Partial<DocumentOrShadowRoot>;
   const active = rootNode.activeElement;
-  return !!active && (active === el || el.contains(active));
+  return active && el.contains(active) ? active : undefined;
 }

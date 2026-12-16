@@ -100,6 +100,18 @@ root.query("//compose/SelectedItem"); // Send button
 root.requestFocus("//content/messages/compose/SelectedItem"); // focus the Send button
 ```
 
+### Focus history
+
+Each parent remembers its 30 most recently focused distinct DOM elements by default, even without named leaves. Only the closest parent stores each visit. To include child regions, pass `true` as the second argument.
+
+```ts
+root.history("//Chat/Messages", false, true, 10); // newest 10 direct targets
+root.query("history(//Chat/Messages, false, true, 10)[2]"); // second newest DOM element
+root.requestFocus("history(//Chat, true)[1]"); // restore the most recent target in Chat
+```
+
+`history()` must be the outermost expression. To combine regions, use `history(//Messages | //items)`, not `history(//Messages) | history(//items)`. See [focus history](packages/foquery/README.md#focus-history) for settings, ordering, and [XPath limitations](packages/foquery/README.md#history-expression-limitations).
+
 ## Quick start
 
 ### React

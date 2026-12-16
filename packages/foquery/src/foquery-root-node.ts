@@ -5,8 +5,9 @@
 import * as Types from "./types.js";
 import { FoQueryParentNode } from "./foquery-parent-node.js";
 import { FoQueryLeafNode } from "./foquery-leaf-node.js";
+import { ownership } from "./dom-ownership.js";
 import { FoQueryRequest, cancelRootRequests } from "./foquery-request.js";
-import { evaluateXPath } from "./xpath-eval.js";
+import { evaluateXPath, queryHistory } from "./xpath-eval.js";
 import { reportError } from "./report-error.js";
 
 export class FoQueryRootNode implements Types.FoQueryRootNode {
@@ -15,11 +16,13 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
   > = new Set();
 
   public readonly root: Types.RootNode;
+  public readonly history: Types.History = (...args) =>
+    queryHistory(this.root, this.root.xmlElement, ...args);
 
   constructor(
     win: Window & typeof globalThis,
     rootName: string = "Root",
-    options?: {
+    options?: Types.HistoryOptions & {
       arbiter?: (candidates: Types.XmlElement[]) => Types.XmlElement;
       /** Only used by the development export. */
       devtools?: boolean | string;
@@ -33,6 +36,9 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
       xmlDoc,
       xmlElement: xmlDoc.documentElement,
       name: rootName,
+      history: this.history,
+      historyLimit: options?.historyLimit,
+      allowHistoryDuplicates: options?.allowHistoryDuplicates,
       parent: undefined,
       children: new Set(),
       leafs: new Set(),
@@ -71,7 +77,12 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
   }
 
   public dispose(): void {
+    ownership(this.root).dispose();
     cancelRootRequests(this.root);
+  }
+
+  public getParentForElement(target: EventTarget | null): Types.ParentNode | undefined {
+    return ownership(this.root).find(target);
   }
 
   public appendParent(child: FoQueryParentNode): void {

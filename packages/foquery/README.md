@@ -38,6 +38,8 @@ Relative XPaths are evaluated from the node's XML element: `rootNode.query("head
 
 Create parents and leaves with the root they will be attached to. Attaching a node to another root or creating a cycle throws without changing the tree.
 
+`const unbind = header.bindRegion(container)` associates a DOM container with a parent. Call `unbind()` when the container unmounts. `rootNode.getParentForElement(document.activeElement)` resolves the innermost parent of a bound region or registered leaf. Focus in a region updates the parent and its ancestors' `lastFocused` timestamps and `lastFocusedElement` weak references, even when the target is not a leaf.
+
 Leaf constructors and `rename()` accept readonly arrays (including `as const` tuples). Names are copied and deduplicated. Registering an already-focused element, including one inside a shadow root, sets `lastFocused` immediately.
 
 `rootNode.dispose()` cancels outstanding requests belonging to that root, including queued requests and requests made on its parents. Other roots in the same window are unaffected. Dispose any iframe connections separately.
@@ -45,6 +47,45 @@ Leaf constructors and `rename()` accept readonly arrays (including `as const` tu
 Tree subscribers are isolated from each other: an exception thrown by one is reported via `window.reportError()` and doesn't stop the other subscribers or the tree change that triggered it. Re-registering a subscriber or check from its own callback doesn't invoke it twice in the same pass.
 
 If a callback throws during matching or polling, FoQuery reports the error via `window.reportError()` once per callback per request. A throwing check counts as failing, a throwing `arbiter` falls back to the most recently focused candidate, and a throwing leaf `focus` callback falls back to `element.focus()`. If the element's own `focus()` throws, polling retries it. A callback that changes the tree schedules a fresh match instead of recursively calling itself.
+
+## Focus history
+
+Each focus visit belongs only to the closest FoQuery parent. Ancestors still receive the `lastFocused` timestamp. History stores weak references, not extra XML nodes. Reading it returns live DOM elements and prunes collected elements, detached elements, and elements that no longer belong to their recorded parent.
+
+```ts
+const root = new FoQueryRootNode(window, "Root", { historyLimit: 30 });
+const chat = new FoQueryParentNode("Chat", root.root, {
+  historyLimit: 50,
+  allowHistoryDuplicates: true,
+  focus: "history(., true)[1]",
+});
+root.appendParent(chat);
+
+chat.history(); // direct visits to Chat
+root.history("//Chat/Messages", false, true, 10); // up to 10 DOM elements
+root.query("history(//Chat/Messages, false, true, 10)[2]"); // second newest, if present
+root.requestFocus("//Chat"); // use Chat's relative history expression
+```
+
+`historyLimit` sets the number of entries **per parent** (default `30`, `0` disables storage). By default refocusing an element moves it to the front. Set `allowHistoryDuplicates: true` to retain each visit instead. Root settings supply defaults; individual parents can override them.
+
+Both roots and parents expose `history(xpath = ".", includeChildren = false, descending = true, limit = Infinity)`. The first argument selects parents relative to the caller. `includeChildren` includes all descendants. Results from overlapping selections are merged in visit order, newest first (`false` for oldest first), then limited. The result limit is independent of storage capacity.
+
+### History expression limitations
+
+The browser's XPath API cannot register custom functions. In `query`, `requestFocus`, and a parent's `focus` path, FoQuery recognizes **one top-level `history()` call** and passes only its first argument to the browser's XPath evaluator. The selector can use predicates, functions, and unions to select parents.
+
+```xpath
+history(//Messages[@lastFocused] | //items, false, true, 10)[2]
+```
+
+This merges the selected parents' direct histories, keeps the ten newest visits, then selects the second. The arguments after the selector are optional. Use `true` or `false` (also `true()` or `false()`) for the flags and a nonnegative integer for the limit.
+
+- **Combine selectors, not calls.** Use `history(//Messages | //items)` instead of `history(//Messages) | history(//items)`.
+- **Keep `history()` outside predicates and other functions.** `//Chat[history(./Messages)]` and `count(history(//Messages))` are unsupported.
+- **Only one one-based integer index can follow the call.** `history(//Messages)[2]` works, but `history(//Messages)[position() < 3]` does not. To get the first two results, use `history(//Messages, false, true, 2)`.
+
+Unlike ordinary XPath queries, history queries return DOM elements, not XML nodes. For further filtering, use the array returned by `.history()`. History is local to the root and is not serialized into iframe snapshots.
 
 ## Optional iframe API
 

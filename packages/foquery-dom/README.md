@@ -11,6 +11,8 @@ Creates a root node bound to a container element. Derives the `window` reference
 ```ts
 const domRoot = new FoQueryDOMRoot(container, "Root");
 domRoot.query("//main/SelectedItem");
+domRoot.getParentForElement(document.activeElement); // innermost owner, even without a leaf
+domRoot.history("//main", true); // live targets in main and its descendants, newest first
 domRoot.requestFocus("//main/SelectedItem");
 domRoot.dispose(); // cancel pending focus requests and detach this root's bindings and observer
 ```
@@ -26,8 +28,11 @@ const header = domRoot.appendParent(headerEl, "header");
 const nav = header.appendParent(navEl, "nav", "./SelectedItem"); // with string focus
 
 nav.rename("navigation");
+nav.history(); // direct visits only
 nav.remove();
 ```
+
+Pass `{ historyLimit: 30, allowHistoryDuplicates: false }` as the third argument of `new FoQueryDOMRoot` or the fourth argument of `appendParent` to configure history. Parent settings override root defaults. `domRoot.requestFocus("history(//header, true)[1]")` restores the most recent live target in the header subtree.
 
 ### FoQueryDOMLeaf
 

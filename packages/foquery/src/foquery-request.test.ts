@@ -11,6 +11,58 @@ import { RequestStatus } from "./consts";
 import type * as Types from "./types";
 
 describe("FoQueryRequest", () => {
+  it("restores unregistered controls from indexed history and relative parent focus paths", async () => {
+    const root = new FoQueryRootNode(window);
+    const chat = new FoQueryParentNode("Chat", root.root, { focus: "history(., true, false, 1)" });
+    const messages = new FoQueryParentNode("Messages", root.root);
+    root.appendParent(chat);
+    chat.appendParent(messages);
+    const section = document.body.appendChild(document.createElement("section"));
+    const unbind = messages.bindRegion(section);
+    const first = section.appendChild(document.createElement("button"));
+    const second = section.appendChild(document.createElement("input"));
+    try {
+      first.focus();
+      second.focus();
+      const request = root.requestFocus("history(//Chat/Messages, false, true, 10)[2]", {
+        timeout: 500,
+      });
+      expect(await request.promise).toBe(RequestStatus.Succeeded);
+      expect(document.activeElement).toBe(first);
+      expect(messages.history()).toEqual([first, second]);
+      expect(await root.requestFocus("//Chat", { timeout: 500 }).promise).toBe(
+        RequestStatus.Succeeded,
+      );
+      expect(document.activeElement).toBe(second);
+    } finally {
+      unbind();
+      section.remove();
+    }
+  });
+
+  it("applies checks and custom focus callbacks to history requests for registered leaves", async () => {
+    const root = new FoQueryRootNode(window);
+    const button = document.body.appendChild(document.createElement("button"));
+    const focus = vi.fn(() => false);
+    const leaf = new FoQueryLeafNode(["Item"], root.root, focus);
+    root.appendLeaf(leaf, button);
+    try {
+      button.focus();
+      button.blur();
+      const unblock = leaf.registerCheck(() => false);
+      const request = root.requestFocus("history(.)[1]", { timeout: 500 });
+      expect(request.status).toBe(RequestStatus.Waiting);
+      expect(focus).not.toHaveBeenCalled();
+      unblock();
+      expect(await request.promise).toBe(RequestStatus.Succeeded);
+      expect(focus).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(button);
+    } finally {
+      leaf.remove();
+      button.remove();
+    }
+  });
+
   it("focuses a leaf matched by xpath", async () => {
     const rootNode = new FoQueryRootNode(window);
     const main = new FoQueryParentNode("main", rootNode.root);

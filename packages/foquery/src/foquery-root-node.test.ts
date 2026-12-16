@@ -9,6 +9,32 @@ import { FoQueryParentNode } from "./foquery-parent-node";
 import { RequestStatus } from "./consts";
 
 describe("FoQueryRootNode", () => {
+  it("resolves leaf descendants within the current root and attached subtree", () => {
+    const root = new FoQueryRootNode(window);
+    const other = new FoQueryRootNode(window);
+    const panel = new FoQueryParentNode("Panel", root.root);
+    const section = new FoQueryParentNode("Section", root.root);
+    const leaf = new FoQueryLeafNode(["Editor"], root.root);
+    const shared = new FoQueryLeafNode(["Other"], other.root);
+    const editor = document.createElement("div");
+    const input = editor.appendChild(document.createElement("input"));
+    root.appendParent(panel);
+    panel.appendParent(section);
+    section.appendLeaf(leaf, editor);
+    other.appendLeaf(shared, editor);
+
+    expect(root.getParentForElement(input)).toBe(section.node);
+    expect(other.getParentForElement(input)).toBe(other.root);
+    panel.remove();
+    expect(root.getParentForElement(input)).toBeUndefined();
+    root.appendParent(panel);
+    expect(root.getParentForElement(editor)).toBe(section.node);
+    leaf.remove();
+    expect(root.getParentForElement(input)).toBeUndefined();
+    expect(other.getParentForElement(input)).toBe(other.root);
+    shared.remove();
+  });
+
   it("creates a root node with default name", () => {
     const rootNode = new FoQueryRootNode(window);
     const root = rootNode.root;
