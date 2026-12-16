@@ -7,7 +7,7 @@ import { FoQueryRootNode as BaseFoQueryRootNode } from "./foquery-root-node.js";
 import { enableFoQueryDevtools, type FoQueryDevtoolsOption } from "./devtools.js";
 
 export class FoQueryRootNode extends BaseFoQueryRootNode {
-  private _disableDevtools: (() => void) | undefined;
+  #disableDevtools: (() => void) | undefined;
 
   constructor(
     win: Window & typeof globalThis,
@@ -20,13 +20,13 @@ export class FoQueryRootNode extends BaseFoQueryRootNode {
     super(win, rootName, options);
 
     if (options?.devtools) {
-      this._disableDevtools = enableFoQueryDevtools(this, options.devtools);
+      this.#disableDevtools = enableFoQueryDevtools(this, options.devtools);
     }
   }
 
   public override dispose(): void {
-    this._disableDevtools?.();
-    this._disableDevtools = undefined;
+    this.#disableDevtools?.();
+    this.#disableDevtools = undefined;
     super.dispose();
   }
 }

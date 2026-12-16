@@ -38,6 +38,8 @@ export interface ParentNode extends HistoryOptions {
   checkCallbacks: Set<CheckCallback>;
   lastFocused: number | undefined;
   lastFocusedElement?: WeakRef<Element>;
+  /** @internal Supplied by the optional iframe entry point, not the core runtime. */
+  createFrameDelegation?: typeof import("./iframe-delegation.js").createFrameDelegation;
   iframeDelegateFocus?: (xpath: string, options?: RequestFocusOptions) => DelegatedRequest;
 }
 

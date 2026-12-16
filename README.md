@@ -14,9 +14,11 @@ A library for building and querying a parallel XML tree that mirrors a UI compon
 
 `foquery`, `foquery-react`, and `foquery-dom` support both ES modules (`import`) and CommonJS (`require`), including their optional subpaths. CommonJS Jest tests can load them without transforming FoQuery in `node_modules`.
 
+Both formats target ES2022 and use native private fields and methods (`#`). If your runtime cannot parse this syntax, include the FoQuery packages in your transpilation step. Focus tracking also requires `WeakRef`.
+
 ## Iframe support
 
-Iframe integration is available from optional subpath imports so the default packages stay tree-shakeable when cross-frame focus is not used:
+Iframe messaging and focus delegation live in optional `/iframe` entry points. The default packages do not load them. A pending request can start before the first iframe mounts and delegate focus when its snapshot arrives:
 
 ```ts
 import { FoQueryIFrameParentNode, connectFoQueryChildFrame } from "foquery/iframe";

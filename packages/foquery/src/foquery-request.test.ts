@@ -7,6 +7,7 @@ import { FoQueryRootNode } from "./foquery-root-node";
 import { FoQueryParentNode } from "./foquery-parent-node";
 import { FoQueryLeafNode } from "./foquery-leaf-node";
 import { FoQueryRequest } from "./foquery-request";
+import { createFrameDelegation } from "./iframe-delegation";
 import { RequestStatus } from "./consts";
 import type * as Types from "./types";
 
@@ -2094,6 +2095,7 @@ describe("FoQueryRequest", () => {
 
     // Hold the active slot by making the active request wait for a delegated focus result.
     let finishDelegated: ((status: Types.RequestStatus) => void) | undefined;
+    main.node.createFrameDelegation = createFrameDelegation;
     main.node.iframeDelegateFocus = (xpath) => {
       const request: Types.Request = {
         xpath,
@@ -2149,6 +2151,7 @@ describe("FoQueryRequest", () => {
     rootNode.appendParent(main);
 
     let finishDelegated: ((status: Types.RequestStatus) => void) | undefined;
+    main.node.createFrameDelegation = createFrameDelegation;
     main.node.iframeDelegateFocus = (xpath) => {
       const request: Types.Request = {
         xpath,

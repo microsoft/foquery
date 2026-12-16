@@ -2,6 +2,8 @@
 
 Core library for building and querying a parallel XML tree. Framework-agnostic — use `foquery-react` or `foquery-dom` for framework bindings.
 
+The ESM and CommonJS builds target ES2022 and use native private fields and methods (`#`). Older runtimes need transpilation and support for `WeakRef`.
+
 ## Concepts
 
 - **RootNode** — creates the XML document and root element. Requires a `window` reference (no global access). Provides `subscribe`, `notify`, `query`, and `requestFocus`.

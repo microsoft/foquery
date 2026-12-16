@@ -11,7 +11,7 @@ import { evaluateXPath, queryHistory } from "./xpath-eval.js";
 import { reportError } from "./report-error.js";
 
 export class FoQueryRootNode implements Types.FoQueryRootNode {
-  private _subscriptions: Set<
+  #subscriptions: Set<
     (parentOrLeaf: Types.ParentNode | Types.LeafNode, removed?: boolean) => void
   > = new Set();
 
@@ -49,20 +49,20 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
       subscribe: (
         callback: (parentOrLeaf: Types.ParentNode | Types.LeafNode, removed?: boolean) => void,
       ) => {
-        this._subscriptions.add(callback);
+        this.#subscriptions.add(callback);
 
         return () => {
-          this._subscriptions.delete(callback);
+          this.#subscriptions.delete(callback);
         };
       },
 
       notify: (parentOrLeaf: Types.ParentNode | Types.LeafNode, removed?: boolean) => {
         // A throwing subscriber (e.g. a request running a user arbiter or focus callback) must
         // not starve the others or break the tree mutation that triggered the notification.
-        if (!this._subscriptions.size) return;
+        if (!this.#subscriptions.size) return;
         // Iterating a live Set would revisit a subscriber that re-subscribes itself.
-        for (const callback of [...this._subscriptions]) {
-          if (!this._subscriptions.has(callback)) continue;
+        for (const callback of [...this.#subscriptions]) {
+          if (!this.#subscriptions.has(callback)) continue;
           try {
             callback(parentOrLeaf, removed);
           } catch (error) {

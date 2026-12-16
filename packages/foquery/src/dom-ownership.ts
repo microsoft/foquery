@@ -26,17 +26,17 @@ interface HistoryEntry {
 }
 
 class DomOwnership {
-  private _elements = new WeakMap<Node, Types.ParentNode[]>();
-  private _regions = new Set<{ parent: Types.ParentNode; contains: (target: Node) => boolean }>();
-  private _bindings = 0;
+  #elements = new WeakMap<Node, Types.ParentNode[]>();
+  #regions = new Set<{ parent: Types.ParentNode; contains: (target: Node) => boolean }>();
+  #bindings = 0;
 
-  private _history = new WeakMap<Types.ParentNode, HistoryEntry[]>();
-  private _recorded = new WeakSet<Event>();
-  private _order = 0;
+  #history = new WeakMap<Types.ParentNode, HistoryEntry[]>();
+  #recorded = new WeakSet<Event>();
+  #order = 0;
 
   constructor(readonly root: Types.RootNode) {}
 
-  private _limit(parent: Types.ParentNode): number {
+  #limit(parent: Types.ParentNode): number {
     const limit = parent.historyLimit ?? this.root.historyLimit ?? 30;
     return Number.isSafeInteger(limit) && limit >= 0 ? limit : 30;
   }
@@ -44,23 +44,23 @@ class DomOwnership {
   remember(parent: Types.ParentNode, element: Element, event?: Event): void {
     // The document and one or more registered leaves can observe the same visit.
     if (event) {
-      if (this._recorded.has(event)) return;
-      this._recorded.add(event);
+      if (this.#recorded.has(event)) return;
+      this.#recorded.add(event);
     }
-    const limit = this._limit(parent);
+    const limit = this.#limit(parent);
     if (!limit) {
-      this._history.delete(parent);
+      this.#history.delete(parent);
       return;
     }
-    const entries = this._history.get(parent) ?? [];
+    const entries = this.#history.get(parent) ?? [];
     const repeats = parent.allowHistoryDuplicates ?? this.root.allowHistoryDuplicates;
     for (let i = entries.length - 1; i >= 0; i--) {
       const previous = entries[i].target.deref();
       if (!previous?.isConnected || (!repeats && previous === element)) entries.splice(i, 1);
     }
-    entries.unshift({ target: new WeakRef(element), order: ++this._order });
+    entries.unshift({ target: new WeakRef(element), order: ++this.#order });
     if (entries.length > limit) entries.length = limit;
-    this._history.set(parent, entries);
+    this.#history.set(parent, entries);
   }
 
   history(
@@ -73,10 +73,10 @@ class DomOwnership {
     for (const parent of parents) {
       // A Set also prevents double counting descendants matched by the selector itself.
       if (includeChildren) parent.children.forEach((child) => parents.add(child));
-      const entries = this._history.get(parent);
+      const entries = this.#history.get(parent);
       if (!entries) continue;
       const retained: HistoryEntry[] = [];
-      const capacity = this._limit(parent);
+      const capacity = this.#limit(parent);
       const seen = new Set<Element>();
       const repeats = parent.allowHistoryDuplicates ?? this.root.allowHistoryDuplicates;
       for (const entry of entries) {
@@ -87,7 +87,7 @@ class DomOwnership {
         retained.push(entry);
         results.push({ element, order: entry.order });
       }
-      this._history.set(parent, retained);
+      this.#history.set(parent, retained);
     }
     results.sort((a, b) => (descending ? b.order - a.order : a.order - b.order));
     return results.slice(0, Math.max(0, limit)).map(({ element }) => element);
@@ -95,12 +95,12 @@ class DomOwnership {
 
   bindElement(element: Element, parent: Types.ParentNode): () => void {
     // Multiple leaves and a parent can share an element.
-    const entries = this._elements.get(element) ?? [];
-    this._elements.set(element, entries);
+    const entries = this.#elements.get(element) ?? [];
+    this.#elements.set(element, entries);
     entries.push(parent);
     return () => {
       entries.splice(entries.indexOf(parent), 1);
-      if (!entries.length) this._elements.delete(element);
+      if (!entries.length) this.#elements.delete(element);
     };
   }
 
@@ -108,14 +108,14 @@ class DomOwnership {
     let unbind: () => void;
     if (typeof region === "function") {
       const entry = { parent, contains: region };
-      this._regions.add(entry);
-      unbind = () => this._regions.delete(entry);
+      this.#regions.add(entry);
+      unbind = () => this.#regions.delete(entry);
     } else {
       unbind = this.bindElement(region, parent);
     }
 
     const doc = this.root.window.document;
-    if (this._bindings++ === 0) doc.addEventListener("focusin", this._onFocus, true);
+    if (this.#bindings++ === 0) doc.addEventListener("focusin", this.#onFocus, true);
     // React autoFocus may have fired before the binding's layout effect.
     const active = doc.activeElement;
     if (
@@ -131,7 +131,7 @@ class DomOwnership {
       if (!bound) return;
       bound = false;
       unbind();
-      if (--this._bindings === 0) this.dispose();
+      if (--this.#bindings === 0) this.dispose();
     };
   }
 
@@ -140,7 +140,7 @@ class DomOwnership {
     const node = target as Node;
     let owner: Types.ParentNode | undefined;
     for (let current: Node | null = node; current && !owner; current = current.parentNode) {
-      const entries = this._elements.get(current);
+      const entries = this.#elements.get(current);
       if (!entries) continue;
       for (const parent of entries) {
         if (parent.xmlElement.getRootNode() !== this.root.xmlDoc) continue;
@@ -149,14 +149,14 @@ class DomOwnership {
     }
     if (owner && !owner.children.size) return owner;
     // A Fragment has no single element; an explicit ref can change without a parent render.
-    for (const { parent, contains } of this._regions) {
+    for (const { parent, contains } of this.#regions) {
       if (owner && (owner === parent || !owner.xmlElement.contains(parent.xmlElement))) continue;
       if (parent.xmlElement.getRootNode() === this.root.xmlDoc && contains(node)) owner = parent;
     }
     return owner;
   }
 
-  private _onFocus = (event: FocusEvent) => {
+  #onFocus = (event: FocusEvent) => {
     const target = event.composedPath()[0] ?? event.target;
     const owner = this.find(target);
     if (owner && target instanceof this.root.window.Element) {
@@ -166,6 +166,6 @@ class DomOwnership {
   };
 
   dispose(): void {
-    this.root.window.document.removeEventListener("focusin", this._onFocus, true);
+    this.root.window.document.removeEventListener("focusin", this.#onFocus, true);
   }
 }

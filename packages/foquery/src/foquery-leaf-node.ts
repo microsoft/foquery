@@ -7,17 +7,17 @@ import { ownership } from "./dom-ownership.js";
 import { recordFocus } from "./focus-history.js";
 
 export class FoQueryLeafNode implements Types.FoQueryLeafNode {
-  private _root: Types.RootNode;
-  private _parent: Types.ParentNode | undefined;
-  private _element: HTMLElement | undefined;
-  private _unbind?: () => void;
-  private _attached = false;
+  #root: Types.RootNode;
+  #parent: Types.ParentNode | undefined;
+  #element: HTMLElement | undefined;
+  #unbind?: () => void;
+  #attached = false;
 
   public readonly leaf: Types.LeafNode;
   public readonly onFocusIn: (event?: Event) => void;
 
   constructor(inputNames: readonly string[], root: Types.RootNode, focus?: () => boolean) {
-    this._root = root;
+    this.#root = root;
     const names = uniqueNames(inputNames);
     validateNames(root.xmlDoc, names);
 
@@ -31,7 +31,7 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
       checkCallbacks: new Set(),
     };
 
-    this.onFocusIn = (event) => recordLeafFocus(this.leaf, this._root, event);
+    this.onFocusIn = (event) => recordLeafFocus(this.leaf, this.#root, event);
   }
 
   public registerCheck(callback: Types.CheckCallback): () => void {
@@ -42,12 +42,12 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
   }
 
   public rename(inputNames: readonly string[]): void {
-    if (this._hasNames(inputNames)) return;
+    if (this.#hasNames(inputNames)) return;
     const names = uniqueNames(inputNames);
-    if (names.length !== inputNames.length && this._hasNames(names)) return;
-    validateNames(this._root.xmlDoc, names);
+    if (names.length !== inputNames.length && this.#hasNames(names)) return;
+    validateNames(this.#root.xmlDoc, names);
 
-    if (!this._attached || !this._parent) {
+    if (!this.#attached || !this.#parent) {
       this.leaf.names = names;
       return;
     }
@@ -61,9 +61,9 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
         newXmlElements.set(name, existing);
         oldXmlElements.delete(name);
       } else {
-        const xmlElement = this._createXmlElement(name);
+        const xmlElement = this.#createXmlElement(name);
         newXmlElements.set(name, xmlElement);
-        this._parent.xmlElement.appendChild(xmlElement);
+        this.#parent.xmlElement.appendChild(xmlElement);
       }
     }
 
@@ -75,21 +75,21 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
     this.leaf.names = names;
     this.leaf.xmlElements = newXmlElements;
 
-    this._root.notify(this.leaf);
+    this.#root.notify(this.leaf);
   }
 
-  private _hasNames(names: readonly string[]): boolean {
+  #hasNames(names: readonly string[]): boolean {
     const { names: current, xmlElements } = this.leaf;
     return (
-      this._attached &&
+      this.#attached &&
       current.length === names.length &&
       xmlElements.size === names.length &&
       names.every((name, index) => name === current[index] && xmlElements.has(name))
     );
   }
 
-  private _createXmlElement(name: string): Types.XmlElement {
-    const xmlElement: Types.XmlElement = this._root.xmlDoc.createElement(name);
+  #createXmlElement(name: string): Types.XmlElement {
+    const xmlElement: Types.XmlElement = this.#root.xmlDoc.createElement(name);
     xmlElement.setAttribute("type", "leaf");
     if (this.leaf.lastFocused !== undefined) {
       xmlElement.setAttribute("lastFocused", this.leaf.lastFocused.toString());
@@ -100,48 +100,48 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
 
   /** @internal Called by FoQueryParentNode/FoQueryRootNode.appendLeaf() */
   _attach(parent: Types.ParentNode, element: HTMLElement): void {
-    if (this._attached) return;
-    if (parent.xmlElement.ownerDocument !== this._root.xmlDoc) {
+    if (this.#attached) return;
+    if (parent.xmlElement.ownerDocument !== this.#root.xmlDoc) {
       throw new Error("Cannot attach a leaf to another FoQuery root");
     }
-    this._attached = true;
+    this.#attached = true;
 
-    this._parent = parent;
-    this._element = element;
+    this.#parent = parent;
+    this.#element = element;
     this.leaf.element = new WeakRef(element);
 
     element.addEventListener("focusin", this.onFocusIn, true);
 
     this.leaf.parent = parent;
     parent.leafs.add(this.leaf);
-    this._unbind = ownership(this._root).bindElement(element, parent);
+    this.#unbind = ownership(this.#root).bindElement(element, parent);
 
     for (const name of this.leaf.names) {
-      const xmlElement = this._createXmlElement(name);
+      const xmlElement = this.#createXmlElement(name);
       this.leaf.xmlElements.set(name, xmlElement);
       parent.xmlElement.appendChild(xmlElement);
     }
 
-    if (hasFocusWithin(element)) recordLeafFocus(this.leaf, this._root, undefined, true);
+    if (hasFocusWithin(element)) recordLeafFocus(this.leaf, this.#root, undefined, true);
 
-    this._root.notify(this.leaf);
+    this.#root.notify(this.leaf);
   }
 
   public remove(): void {
-    if (!this._attached) return;
-    this._attached = false;
+    if (!this.#attached) return;
+    this.#attached = false;
 
-    this._element?.removeEventListener("focusin", this.onFocusIn, true);
-    this._unbind?.();
-    this._unbind = undefined;
-    this._element = undefined;
+    this.#element?.removeEventListener("focusin", this.onFocusIn, true);
+    this.#unbind?.();
+    this.#unbind = undefined;
+    this.#element = undefined;
 
-    if (this._parent) {
-      this._parent.leafs.delete(this.leaf);
+    if (this.#parent) {
+      this.#parent.leafs.delete(this.leaf);
     }
 
     this.leaf.parent = undefined;
-    this._parent = undefined;
+    this.#parent = undefined;
 
     this.leaf.xmlElements.forEach((xmlElement) => {
       xmlElement.remove();
@@ -149,7 +149,7 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
     });
     this.leaf.xmlElements.clear();
 
-    this._root.notify(this.leaf, true);
+    this.#root.notify(this.leaf, true);
   }
 }
 

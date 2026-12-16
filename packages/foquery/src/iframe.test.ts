@@ -1122,21 +1122,22 @@ describe("FoQuery iframe support", () => {
     iframe.remove();
   });
 
-  it("progressively resolves a cross-frame request when the iframe snapshot arrives", async () => {
+  it("delegates a pending request when the first iframe mounts and sends its snapshot", async () => {
+    const rootNode = new FoQueryRootNode(window);
+    const request = rootNode.requestFocus("//CardInIframe//Card/DefaultFocusable", {
+      timeout: 5000,
+    });
+    expect(request.isAwaitingDelegatedFocusResult()).toBe(false);
+
     const iframe = document.createElement("iframe");
     document.body.appendChild(iframe);
     const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
-    const rootNode = new FoQueryRootNode(window);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
       targetOrigin: "*",
       frameId: "card-frame",
     });
     rootNode.appendParent(frame);
     postMessageSpy.mockClear();
-
-    const request = rootNode.requestFocus("//CardInIframe//Card/DefaultFocusable", {
-      timeout: 5000,
-    });
 
     await new Promise((resolve) => setTimeout(resolve, 50));
 
@@ -1145,6 +1146,7 @@ describe("FoQuery iframe support", () => {
     expect(request.diagnostics).toBeDefined();
 
     dispatchFrameMessage(iframe, createTreeState("card-frame"));
+    expect(request.isAwaitingDelegatedFocusResult()).toBe(true);
 
     const [messageData] = postMessageSpy.mock.calls[0];
     expect(messageData).toMatchObject({

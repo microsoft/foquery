@@ -7,6 +7,9 @@ import { FoQueryParentNode, FoQueryLeafNode } from "foquery";
 
 const PARENT_ATTR = "data-foquery-parent";
 
+/** @internal Shared with the optional iframe entry point, not exported by the package. */
+export const getCore = Symbol("getCore");
+
 type BoundElement = HTMLElement & {
   __foQueryParent?: FoQueryDOMParentBinding;
   __foQueryDOMLeaf?: FoQueryDOMLeaf;
@@ -55,34 +58,38 @@ export function detachMovedParent(element: BoundElement): void {
 
 export class FoQueryDOMParent {
   public readonly history: Types.History;
-  private _coreNode: FoQueryParentNode;
-  private _unbind: () => void;
-  private _root: Types.RootNode;
-  private _element: BoundElement;
+  #coreNode: FoQueryParentNode;
+  #unbind: () => void;
+  #root: Types.RootNode;
+  #element: BoundElement;
 
   public get node(): Types.ParentNode {
-    return this._coreNode.node;
+    return this.#coreNode.node;
+  }
+
+  [getCore]() {
+    return { root: this.#root, node: this.#coreNode };
   }
 
   /** @internal Use appendParent() on a FoQueryDOMParent or FoQueryDOMRoot instead. */
   constructor(element: HTMLElement, coreNode: FoQueryParentNode, root: Types.RootNode) {
-    this._element = element;
-    this._root = root;
-    this._coreNode = coreNode;
+    this.#element = element;
+    this.#root = root;
+    this.#coreNode = coreNode;
     this.history = coreNode.history;
-    this._unbind = coreNode.bindRegion(element);
+    this.#unbind = coreNode.bindRegion(element);
 
     detachMovedParent(element);
     element.setAttribute(PARENT_ATTR, coreNode.node.name);
 
-    this._element.__foQueryParent = this;
+    this.#element.__foQueryParent = this;
     trackBinding(root.xmlDoc, element, this);
   }
 
   public rename(name: string): void {
-    this._coreNode.rename(name);
-    if (this._element.__foQueryParent?.node === this.node) {
-      this._element.setAttribute(PARENT_ATTR, name);
+    this.#coreNode.rename(name);
+    if (this.#element.__foQueryParent?.node === this.node) {
+      this.#element.setAttribute(PARENT_ATTR, name);
     }
   }
 
@@ -92,9 +99,9 @@ export class FoQueryDOMParent {
     focus?: string,
     options?: Types.HistoryOptions,
   ): FoQueryDOMParent {
-    const child = new FoQueryParentNode(name, this._root, { ...options, focus });
-    this._coreNode.appendParent(child);
-    return new FoQueryDOMParent(element, child, this._root);
+    const child = new FoQueryParentNode(name, this.#root, { ...options, focus });
+    this.#coreNode.appendParent(child);
+    return new FoQueryDOMParent(element, child, this.#root);
   }
 
   public appendLeaf(
@@ -102,61 +109,61 @@ export class FoQueryDOMParent {
     names: readonly string[],
     focus?: () => boolean,
   ): FoQueryDOMLeaf {
-    const leaf = new FoQueryLeafNode(names, this._root, focus);
-    this._coreNode.appendLeaf(leaf, element);
+    const leaf = new FoQueryLeafNode(names, this.#root, focus);
+    this.#coreNode.appendLeaf(leaf, element);
     return new FoQueryDOMLeaf(element, leaf);
   }
 
   public remove(): void {
-    untrackBinding(this._root.xmlDoc, this._element, this);
-    this._unbind();
-    this._coreNode.remove();
+    untrackBinding(this.#root.xmlDoc, this.#element, this);
+    this.#unbind();
+    this.#coreNode.remove();
 
-    if (this._element.__foQueryParent?.node === this.node) {
-      this._element.removeAttribute(PARENT_ATTR);
-      delete this._element.__foQueryParent;
+    if (this.#element.__foQueryParent?.node === this.node) {
+      this.#element.removeAttribute(PARENT_ATTR);
+      delete this.#element.__foQueryParent;
     }
   }
 }
 
 export class FoQueryDOMLeaf {
-  private _coreLeaf: FoQueryLeafNode;
-  private _element: BoundElement;
+  #coreLeaf: FoQueryLeafNode;
+  #element: BoundElement;
 
   public get leaf() {
-    return this._coreLeaf.leaf;
+    return this.#coreLeaf.leaf;
   }
 
   /** @internal Use appendLeaf() on a FoQueryDOMParent or FoQueryDOMRoot instead. */
   constructor(element: HTMLElement, coreLeaf: FoQueryLeafNode) {
-    this._element = element;
-    this._coreLeaf = coreLeaf;
+    this.#element = element;
+    this.#coreLeaf = coreLeaf;
 
-    const previous = this._element.__foQueryDOMLeaf;
+    const previous = this.#element.__foQueryDOMLeaf;
     const doc = previous?.leaf.parent?.xmlElement.ownerDocument;
     const container = doc && rootBindings.get(doc)?.container;
     if (container && !container.contains(element)) previous?.remove();
     element.setAttribute("data-foquery-leaf", coreLeaf.leaf.names.join(","));
-    this._element.__foQueryDOMLeaf = this;
+    this.#element.__foQueryDOMLeaf = this;
     const parent = this.leaf.parent;
     if (parent) trackBinding(parent.xmlElement.ownerDocument, element, this);
   }
 
   public rename(names: readonly string[]): void {
-    this._coreLeaf.rename(names);
-    if (this._element.__foQueryDOMLeaf === this) {
-      this._element.setAttribute("data-foquery-leaf", this.leaf.names.join(","));
+    this.#coreLeaf.rename(names);
+    if (this.#element.__foQueryDOMLeaf === this) {
+      this.#element.setAttribute("data-foquery-leaf", this.leaf.names.join(","));
     }
   }
 
   public remove(): void {
     const parent = this.leaf.parent;
-    if (parent) untrackBinding(parent.xmlElement.ownerDocument, this._element, this);
-    this._coreLeaf.remove();
+    if (parent) untrackBinding(parent.xmlElement.ownerDocument, this.#element, this);
+    this.#coreLeaf.remove();
 
-    if (this._element.__foQueryDOMLeaf === this) {
-      this._element.removeAttribute("data-foquery-leaf");
-      delete this._element.__foQueryDOMLeaf;
+    if (this.#element.__foQueryDOMLeaf === this) {
+      this.#element.removeAttribute("data-foquery-leaf");
+      delete this.#element.__foQueryDOMLeaf;
     }
   }
 }
