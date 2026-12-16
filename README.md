@@ -172,7 +172,7 @@ pnpm graph        # Nx dependency graph
 
 For each of `foquery`, `foquery-react`, and `foquery-dom`, configure an [npm trusted publisher](https://docs.npmjs.com/trusted-publishers/) for GitHub Actions: owner `microsoft`, repository `foquery`, workflow `release.yml`, environment `npm`. Allow direct `npm publish`. No npm token is needed. Restrict the GitHub `npm` environment to release tags and protect `v*` tags against unauthorized creation or changes.
 
-1. Run `pnpm release` in a clean checkout to bump all three packages and the DevTools manifest, commit, and create a local `vX.Y.Z` tag.
+1. Run `npm run release` in a clean checkout to bump all three packages and the DevTools manifest, commit, and create a local `vX.Y.Z` tag. This step needs only Node.js and Git; GitHub Actions handles installation and packaging.
 2. Get the version commit onto `main`. If the change was squashed or rebased, recreate the **local** tag on the merged commit before pushing it.
 3. Push just that tag with `git push origin refs/tags/vX.Y.Z`, substituting the release version.
 

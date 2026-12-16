@@ -83,11 +83,6 @@ function updatePackageVersions(newVersion) {
     const pkg = readJson(pkgPath);
     pkg.version = newVersion;
 
-    // Update foquery dependency in foquery-react and foquery-dom
-    if (pkg.dependencies?.foquery) {
-      pkg.dependencies.foquery = "workspace:^";
-    }
-
     writeJson(pkgPath, pkg);
     console.log(`  ${pkg.name} → ${newVersion}`);
   }
@@ -136,13 +131,10 @@ async function main() {
   console.log(`\nBumping to ${newVersion}:`);
   updatePackageVersions(newVersion);
 
-  run("pnpm install --lockfile-only");
-  const releaseFiles = [...packages, manifest, "pnpm-lock.yaml"].join(" ");
-  run(`pnpm exec prettier --write ${releaseFiles}`);
-
   const tag = `v${newVersion}`;
   checkTag(tag);
-  run(`git add ${releaseFiles}`);
+  // Workspace dependencies stay linked in the lockfile; pnpm pack resolves their versions.
+  run(`git add ${packages.join(" ")} ${manifest}`);
   run(`git commit -m "${tag}"`);
   run(`git tag ${tag}`);
 

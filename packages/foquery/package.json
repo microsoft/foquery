@@ -1,6 +1,6 @@
 {
   "name": "foquery",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "XPath-based focus query tree",
   "license": "MIT",
   "repository": {
