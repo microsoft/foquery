@@ -1,6 +1,6 @@
 {
   "name": "foquery-dom",
-  "version": "0.0.5",
+  "version": "0.1.0",
   "description": "Vanilla DOM bindings for foquery",
   "license": "MIT",
   "repository": {
