@@ -98,9 +98,9 @@ class DomOwnership {
     const entries = this.#elements.get(element) ?? [];
     this.#elements.set(element, entries);
     entries.push(parent);
+    // Do not capture the weak map key in the leaf's cleanup callback.
     return () => {
       entries.splice(entries.indexOf(parent), 1);
-      if (!entries.length) this.#elements.delete(element);
     };
   }
 

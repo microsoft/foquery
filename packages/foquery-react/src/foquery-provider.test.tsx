@@ -28,6 +28,7 @@ describe("FoQueryProvider", () => {
       );
     }
     const container = document.createElement("div");
+    document.body.append(container);
     const root = createRoot(container);
     const render = (rootName: string) =>
       flushSync(() =>
@@ -44,15 +45,14 @@ describe("FoQueryProvider", () => {
       const button = container.firstElementChild;
       render("Second");
       expect(pending.status).toBe(RequestStatus.Canceled);
-      expect(context!.query("/Second/Panel/Item")[0]?.foQueryLeafNode?.element.deref()).toBe(
-        button,
-      );
+      expect(context!.query("/Second/Panel/Item")[0]?.foQueryLeafNode?.element).toBe(button);
       expect(previous.query("./*")).toHaveLength(0);
       const current = context;
       render("Second");
       expect(context).toBe(current);
     } finally {
       root.unmount();
+      container.remove();
     }
   });
 

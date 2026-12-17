@@ -45,7 +45,7 @@ describe("useFoQuery", () => {
 
     expect(results.length).toBe(1);
     expect(results[0].foQueryLeafNode).toBeDefined();
-    expect(results[0].foQueryLeafNode!.element.deref()).toBeInstanceOf(HTMLButtonElement);
+    expect(results[0].foQueryLeafNode!.element).toBeInstanceOf(HTMLButtonElement);
 
     root.unmount();
     container.remove();
@@ -203,7 +203,7 @@ describe("useFoQuery", () => {
 
     const results = rootContext!.query("//main/SelectedItem");
     const xmlEl = results[0];
-    const button = xmlEl.foQueryLeafNode!.element.deref()!;
+    const button = xmlEl.foQueryLeafNode!.element!;
 
     button.focus();
 
@@ -333,7 +333,7 @@ describe("useFoQuery", () => {
 
     const results1 = rootContext!.query("//main/SelectedItem");
     expect(results1.length).toBe(1);
-    expect(results1[0].foQueryLeafNode!.element.deref()).toBeInstanceOf(HTMLButtonElement);
+    expect(results1[0].foQueryLeafNode!.element).toBeInstanceOf(HTMLButtonElement);
 
     // Change the underlying element
     flushSync(() => {
@@ -350,7 +350,7 @@ describe("useFoQuery", () => {
 
     const results2 = rootContext!.query("//main/SelectedItem");
     expect(results2.length).toBe(1);
-    expect(results2[0].foQueryLeafNode!.element.deref()).toBeInstanceOf(HTMLDivElement);
+    expect(results2[0].foQueryLeafNode!.element).toBeInstanceOf(HTMLDivElement);
 
     root.unmount();
     container.remove();

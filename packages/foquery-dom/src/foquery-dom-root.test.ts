@@ -30,6 +30,7 @@ describe("FoQueryDOMRoot", () => {
     const inner = document.createElement("div");
     const section = document.createElement("section");
     const button = document.createElement("button");
+    document.body.append(outer);
     outer.append(inner);
     inner.append(section);
     section.append(button);
@@ -39,10 +40,14 @@ describe("FoQueryDOMRoot", () => {
       innerRoot.appendParent(section, "Panel").appendLeaf(button, ["Item"]);
       inner.remove();
       await Promise.resolve();
+      expect(innerRoot.query("//Panel/Item")).toHaveLength(0);
+      document.body.append(inner);
       expect(innerRoot.query("//Panel/Item")).toHaveLength(1);
     } finally {
       outerRoot.dispose();
       innerRoot.dispose();
+      inner.remove();
+      outer.remove();
     }
   });
 
@@ -108,6 +113,7 @@ describe("FoQueryDOMRoot", () => {
     const button = document.createElement("button");
     const inner = document.createElement("div");
     const nestedButton = document.createElement("button");
+    document.body.append(container);
     container.append(section, inner);
     section.append(button);
     inner.append(nestedButton);
@@ -127,6 +133,7 @@ describe("FoQueryDOMRoot", () => {
     } finally {
       root.dispose();
       nested.dispose();
+      container.remove();
     }
   });
 
@@ -140,7 +147,7 @@ describe("FoQueryDOMRoot", () => {
       root.appendLeaf(button, ["Second"]);
       button.remove();
       await Promise.resolve();
-      expect(root.query("./*")).toHaveLength(0);
+      expect(root.root.leafs.size).toBe(0);
     } finally {
       root.dispose();
     }
@@ -258,6 +265,7 @@ describe("FoQueryDOMRoot", () => {
     const to = document.createElement("div");
     const section = document.createElement("section");
     const button = document.createElement("button");
+    document.body.append(from, to);
     from.append(section);
     section.append(button);
     const first = new FoQueryDOMRoot(from);
@@ -274,6 +282,8 @@ describe("FoQueryDOMRoot", () => {
     } finally {
       first.dispose();
       second.dispose();
+      from.remove();
+      to.remove();
     }
   });
 

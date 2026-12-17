@@ -110,7 +110,7 @@ function getSerializedActiveElement(
     if (iframe?.ownerDocument.activeElement === iframe) return remoteActiveElement;
   }
 
-  const leafElement = xmlElement.foQueryLeafNode?.element.deref();
+  const leafElement = xmlElement.foQueryLeafNode?.element;
   if (!leafElement || leafElement.ownerDocument.activeElement !== leafElement) return undefined;
 
   return serializeActiveElement(leafElement);
@@ -212,7 +212,7 @@ function postDevtoolsMessageToRemoteFrame(
 
 function getLocalDevtoolsTarget(xmlElement: Types.XmlElement): HTMLElement | undefined {
   if (xmlElement.foQueryLeafNode) {
-    return xmlElement.foQueryLeafNode.element.deref();
+    return xmlElement.foQueryLeafNode.element;
   }
   return xmlElement.foQueryRemoteFrameRef?.iframeElement.deref();
 }

@@ -7,7 +7,7 @@ export type CheckCallback = (element: HTMLElement) => boolean;
 export interface LeafNode {
   names: string[];
   xmlElements: Map<string, XmlElement>;
-  element: WeakRef<HTMLElement>;
+  readonly element: HTMLElement | undefined;
   parent: ParentNode | undefined;
   focus?: () => boolean;
   checkCallbacks: Set<CheckCallback>;
@@ -28,6 +28,8 @@ export type History = (
 
 export interface ParentNode extends HistoryOptions {
   readonly history: History;
+  query(xpath: string): XmlElement[];
+  requestFocus(xpath: string, options?: RequestFocusOptions): Request;
   name: string;
   xmlElement: XmlElement;
   parent: ParentNode | undefined;
@@ -50,13 +52,11 @@ export interface RootNode extends ParentNode {
     callback: (parentOrLeaf: ParentNode | LeafNode, removed?: boolean) => void,
   ) => () => void;
   notify: (parentOrLeaf: ParentNode | LeafNode, removed?: boolean) => void;
-  requestFocus?: (xpath: string, options?: RequestFocusOptions) => Request;
   arbiter?: (candidates: XmlElement[]) => XmlElement;
 }
 
 export interface XmlElement extends Element {
   foQueryParentNode?: ParentNode;
-  foQueryParentInst?: FoQueryParentNode;
   foQueryIFrameParentNode?: ParentNode;
   foQueryRemoteFrameRef?: RemoteFrameRef;
   foQueryLeafNode?: LeafNode;

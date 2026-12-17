@@ -175,8 +175,6 @@ function highlightElementExpression(globalName: string, leafId: number): string 
     var root = inst.root;
     ${nodeIdSnippet()}
     ${findLeafByIdSnippet(globalName, leafId)}
-    if (!targetLeaf) return;
-    var el = targetLeaf.element.deref();
     if (!el) return;
 
     ${highlightSnippet()}
@@ -315,8 +313,6 @@ function inspectElementExpression(globalName: string, leafId: number): string {
     var root = inst.root;
     ${nodeIdSnippet()}
     ${findLeafByIdSnippet(globalName, leafId)}
-    if (!targetLeaf) return;
-    var el = targetLeaf.element.deref();
     if (el) inspect(el);
   })()`;
 }

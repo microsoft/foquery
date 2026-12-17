@@ -9,6 +9,7 @@ export function serializeTreeExpression(globalName: string): string {
     if (!inst) return null;
     var root = inst.root;
     ${nodeIdSnippet()}
+    ${leafElementSnippet()}
 
     function serializeParent(node) {
       var focusType = null;
@@ -31,6 +32,7 @@ export function serializeTreeExpression(globalName: string): string {
       });
 
       node.leafs.forEach(function(leaf) {
+        if (!leafElement(leaf)) return;
         children.push({
           type: "leaf",
           name: leaf.names.join(", "),
@@ -118,13 +120,25 @@ export function findParentByIdSnippet(globalName: string, parentId: number): str
   `;
 }
 
-/** Requires nodeIdSnippet(); defines `targetLeaf`. */
+function leafElementSnippet(): string {
+  return `
+    function leafElement(leaf) {
+      var el = leaf.element;
+      // Older versions exposed a WeakRef instead of the element getter.
+      if (el && typeof el.deref === "function") el = el.deref();
+      return el && el.isConnected ? el : null;
+    }
+  `;
+}
+
+/** Requires nodeIdSnippet(); defines `el`. */
 export function findLeafByIdSnippet(globalName: string, leafId: number): string {
   return `
-    var targetLeaf = null;
+    ${leafElementSnippet()}
+    var el = null;
     function findLeafById(node) {
-      node.leafs.forEach(function(leaf) { if (nodeId(leaf) === ${Number(leafId)}) targetLeaf = leaf; });
-      node.children.forEach(function(child) { if (!targetLeaf) findLeafById(child); });
+      node.leafs.forEach(function(leaf) { if (nodeId(leaf) === ${Number(leafId)}) el = leafElement(leaf); });
+      node.children.forEach(function(child) { if (!el) findLeafById(child); });
     }
     findLeafById(window[${JSON.stringify(globalName)}].root);
   `;
@@ -146,11 +160,15 @@ export function queryXPathExpression(
     if (!inst || !inst.root) return { error: false, results: [] };
     var root = inst.root;
     var xmlDoc = root.xmlDoc;
+    ${leafElementSnippet()}
 
     function evalXPath(xpath, ctx) {
       var r = xmlDoc.evaluate(xpath, ctx, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
       var els = [];
-      for (var i = 0; i < r.snapshotLength; i++) { var n = r.snapshotItem(i); if (n && n.nodeType === 1) els.push(n); }
+      for (var i = 0; i < r.snapshotLength; i++) {
+        var n = r.snapshotItem(i);
+        if (n && n.nodeType === 1 && (!n.foQueryLeafNode || leafElement(n.foQueryLeafNode))) els.push(n);
+      }
       return els;
     }
 
@@ -200,10 +218,11 @@ export function focusExpression(
     ${serializeDiagSnippet()}
     ${contextSetup}
 
-    // The root has no FoQueryParentNode instance; its requests go through the root node.
-    var parentInst = contextNode && contextNode !== root ? contextNode.xmlElement.foQueryParentInst : null;
-    if (contextNode && contextNode !== root && !parentInst) return null;
-    var req = parentInst ? parentInst.requestFocus(${JSON.stringify(xpath)}) : inst.requestFocus(${JSON.stringify(xpath)});
+    var target = contextNode && contextNode !== root ? contextNode : inst;
+    // Older FoQuery builds exposed parent requests on a separate instance.
+    if (!target.requestFocus) target = target.xmlElement.foQueryParentInst;
+    if (!target) return null;
+    var req = target.requestFocus(${JSON.stringify(xpath)});
     return serializeDiag(req) || { matched: [], candidates: [], winner: null, status: "waiting", xpath: ${JSON.stringify(xpath)} };
   })()`;
 }

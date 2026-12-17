@@ -8,7 +8,7 @@ The ESM and CommonJS builds target ES2022 and use native private fields and meth
 
 - **RootNode** — creates the XML document and root element. Requires a `window` reference (no global access). Provides `subscribe`, `notify`, `query`, and `requestFocus`.
 - **ParentNode** — named container in the tree. Can have `focus` (string xpath for sub-query resolution) and `arbiter` (resolves multiple candidates).
-- **LeafNode** — focusable endpoint. Holds a `WeakRef<HTMLElement>` and tracks `lastFocused` timestamps via `focusin` events. Optional synchronous `focus` function to override default `element.focus()`.
+- **LeafNode** — focusable endpoint. Its read-only `element` getter returns the registered `HTMLElement` or `undefined` after removal or garbage collection. FoQuery holds the element weakly and tracks `lastFocused` timestamps via `focusin` events. Optional synchronous `focus` function to override default `element.focus()`.
 - **FoQueryRequest** — XPath-based focus request with progressive matching, check callback polling, diagnostics, timeout, and single-active-request enforcement.
 
 ## API
@@ -26,17 +26,22 @@ const leaf = new FoQueryLeafNode(["SelectedItem"], rootNode.root);
 header.appendLeaf(leaf, document.getElementById("btn")!);
 
 // Query
-rootNode.query("//header/SelectedItem"); // Types.XmlElement[]
+const [item] = rootNode.query("//header/SelectedItem"); // Types.XmlElement[]
+const button = item?.foQueryLeafNode?.element; // HTMLElement | undefined
 
 // Focus
 rootNode.requestFocus("//header/SelectedItem", { timeout: 5000 });
 
-// Parent-bound query and focus
-header.query("./SelectedItem");
-header.requestFocus("./SelectedItem");
+// A queried parent supports the same relative operations as header.
+const parent = rootNode.query("//header")[0]?.foQueryParentNode;
+parent?.query("./SelectedItem");
+parent?.history();
+parent?.requestFocus("./SelectedItem");
 ```
 
 Relative XPaths are evaluated from the node's XML element: `rootNode.query("header")` and `rootNode.requestFocus("header/SelectedItem")` both start at the root element. Names must be valid XML names; constructors and `rename()` throw on an invalid name without changing the tree.
+
+`query()` filters out leaf matches whose DOM elements have been collected or disconnected. A still-registered leaf becomes visible again when its element reconnects. This filtering happens after native XPath evaluation, so positional predicates refer to the XML tree. `history()` prunes invalid visits before applying its limit or index.
 
 Create parents and leaves with the root they will be attached to. Attaching a node to another root or creating a cycle throws without changing the tree.
 

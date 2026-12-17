@@ -2,12 +2,43 @@
  * Copyright (c) Microsoft Corporation. All rights reserved.
  * Licensed under the MIT License.
  */
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, onTestFinished, vi } from "vitest";
 import { FoQueryRootNode } from "./foquery-root-node";
 import { FoQueryParentNode } from "./foquery-parent-node";
 import { FoQueryLeafNode } from "./foquery-leaf-node";
 
+function mountButton() {
+  const button = document.body.appendChild(document.createElement("button"));
+  onTestFinished(() => button.remove());
+  return button;
+}
+
 describe("Tree building and XPath queries", () => {
+  it("hides disconnected leaf aliases and prunes their visits before indexing history", async () => {
+    const root = new FoQueryRootNode(window);
+    const panel = new FoQueryParentNode("Panel", root.root);
+    root.appendParent(panel);
+    const parent = root.query("//Panel")[0].foQueryParentNode!;
+    const first = mountButton();
+    const second = document.createElement("button");
+    onTestFinished(() => second.remove());
+    panel.appendLeaf(new FoQueryLeafNode(["Item"], root.root), first);
+    panel.appendLeaf(new FoQueryLeafNode(["Item", "Alias"], root.root), second);
+    expect(parent.query("./*").map((node) => node.foQueryLeafNode?.element)).toEqual([first]);
+    document.body.append(second);
+    first.focus();
+    await parent.requestFocus("./Alias", { timeout: 500 }).promise;
+    expect(parent.history()).toEqual([second, first]);
+
+    second.remove();
+    expect(root.query("//Alias")).toEqual([]);
+    expect(parent.query("./Item")).toHaveLength(1);
+    expect(root.query("history(//Panel, false, true, 1)[1]")).toEqual([first]);
+    document.body.append(second);
+    expect(parent.query("./Alias")[0].foQueryLeafNode?.element).toBe(second);
+    expect(parent.history()).toEqual([first]);
+  });
+
   it("merges only direct visits in focus order before applying the history limit and index", () => {
     const root = new FoQueryRootNode(window);
     const chat = new FoQueryParentNode("Chat", root.root);
@@ -97,6 +128,8 @@ describe("Tree building and XPath queries", () => {
       button.focus();
       return button;
     });
+    const leaf = new FoQueryLeafNode(["Collected"], root.root);
+    parent.appendLeaf(leaf, collected);
     try {
       removed.remove();
       document.body.appendChild(moved);
@@ -108,6 +141,9 @@ describe("Tree building and XPath queries", () => {
         return target === collected ? undefined : target;
       });
       try {
+        expect(leaf.leaf.element).toBeUndefined();
+        expect(root.query("//Collected")).toEqual([]);
+        expect(parent.query("./Collected")).toEqual([]);
         expect(parent.history(".", false, true, 1)).toEqual([live]);
       } finally {
         spy.mockRestore();
@@ -115,6 +151,7 @@ describe("Tree building and XPath queries", () => {
       panel.append(removed, moved);
       expect(parent.history()).toEqual([live]);
     } finally {
+      leaf.remove();
       unbind();
       moved.remove();
       panel.remove();
@@ -127,7 +164,7 @@ describe("Tree building and XPath queries", () => {
     const header = new FoQueryParentNode("header", rootNode.root);
     rootNode.appendParent(header);
 
-    const el = document.createElement("button");
+    const el = mountButton();
     const leaf = new FoQueryLeafNode(["SelectedItem"], rootNode.root);
     header.appendLeaf(leaf, el);
 
@@ -135,7 +172,7 @@ describe("Tree building and XPath queries", () => {
 
     expect(results.length).toBe(1);
     expect(results[0].foQueryLeafNode).toBeDefined();
-    expect(results[0].foQueryLeafNode!.element.deref()).toBe(el);
+    expect(results[0].foQueryLeafNode!.element).toBe(el);
   });
 
   it("queries leaf nodes under a specific parent path", () => {
@@ -146,8 +183,8 @@ describe("Tree building and XPath queries", () => {
     rootNode.appendParent(header);
     rootNode.appendParent(main);
 
-    const headerBtn = document.createElement("button");
-    const mainBtn = document.createElement("button");
+    const headerBtn = mountButton();
+    const mainBtn = mountButton();
     const headerLeaf = new FoQueryLeafNode(["SelectedItem"], rootNode.root);
     const mainLeaf = new FoQueryLeafNode(["SelectedItem"], rootNode.root);
     header.appendLeaf(headerLeaf, headerBtn);
@@ -156,7 +193,7 @@ describe("Tree building and XPath queries", () => {
     const results = rootNode.query("//main/SelectedItem");
 
     expect(results.length).toBe(1);
-    expect(results[0].foQueryLeafNode!.element.deref()).toBe(mainBtn);
+    expect(results[0].foQueryLeafNode!.element).toBe(mainBtn);
   });
 
   it("queries multiple leaf names on same element", () => {
@@ -165,7 +202,7 @@ describe("Tree building and XPath queries", () => {
     const main = new FoQueryParentNode("main", rootNode.root);
     rootNode.appendParent(main);
 
-    const el = document.createElement("div");
+    const el = mountButton();
     const leaf = new FoQueryLeafNode(["SelectedItem", "DefaultItem"], rootNode.root);
     main.appendLeaf(leaf, el);
 
@@ -192,8 +229,8 @@ describe("Tree building and XPath queries", () => {
     app.appendParent(content);
     content.appendParent(panel);
 
-    const sidebarBtn = document.createElement("button");
-    const panelBtn = document.createElement("button");
+    const sidebarBtn = mountButton();
+    const panelBtn = mountButton();
     const sidebarLeaf = new FoQueryLeafNode(["DefaultItem"], rootNode.root);
     const panelLeaf = new FoQueryLeafNode(["DefaultItem"], rootNode.root);
     sidebar.appendLeaf(sidebarLeaf, sidebarBtn);
@@ -202,7 +239,7 @@ describe("Tree building and XPath queries", () => {
     const results = rootNode.query("//content//DefaultItem");
 
     expect(results.length).toBe(1);
-    expect(results[0].foQueryLeafNode!.element.deref()).toBe(panelBtn);
+    expect(results[0].foQueryLeafNode!.element).toBe(panelBtn);
   });
 
   it("queries parent nodes by type attribute", () => {
@@ -213,7 +250,7 @@ describe("Tree building and XPath queries", () => {
     rootNode.appendParent(header);
     rootNode.appendParent(main);
 
-    const el = document.createElement("div");
+    const el = mountButton();
     const leaf = new FoQueryLeafNode(["SelectedItem"], rootNode.root);
     main.appendLeaf(leaf, el);
 
@@ -228,7 +265,7 @@ describe("Tree building and XPath queries", () => {
     const main = new FoQueryParentNode("main", rootNode.root);
     rootNode.appendParent(main);
 
-    const el = document.createElement("button");
+    const el = mountButton();
     const leaf = new FoQueryLeafNode(["SelectedItem"], rootNode.root);
     main.appendLeaf(leaf, el);
 
@@ -245,8 +282,8 @@ describe("Tree building and XPath queries", () => {
     const main = new FoQueryParentNode("main", rootNode.root);
     rootNode.appendParent(main);
 
-    const el1 = document.createElement("button");
-    const el2 = document.createElement("button");
+    const el1 = mountButton();
+    const el2 = mountButton();
     const leaf1 = new FoQueryLeafNode(["SelectedItem"], rootNode.root);
     const leaf2 = new FoQueryLeafNode(["DefaultItem"], rootNode.root);
     main.appendLeaf(leaf1, el1);
@@ -260,7 +297,7 @@ describe("Tree building and XPath queries", () => {
     const results = rootNode.query("//*[@lastFocused]");
 
     expect(results.length).toBe(1);
-    expect(results[0].foQueryLeafNode!.element.deref()).toBe(el1);
+    expect(results[0].foQueryLeafNode!.element).toBe(el1);
   });
 
   it("renames a leaf and updates XPath results", () => {
@@ -269,7 +306,7 @@ describe("Tree building and XPath queries", () => {
     const main = new FoQueryParentNode("main", rootNode.root);
     rootNode.appendParent(main);
 
-    const el = document.createElement("button");
+    const el = mountButton();
     const leaf = new FoQueryLeafNode(["SelectedItem"], rootNode.root);
     main.appendLeaf(leaf, el);
 
@@ -280,7 +317,7 @@ describe("Tree building and XPath queries", () => {
 
     expect(rootNode.query("//main/SelectedItem").length).toBe(0);
     expect(rootNode.query("//main/DefaultItem").length).toBe(1);
-    expect(rootNode.query("//main/DefaultItem")[0].foQueryLeafNode!.element.deref()).toBe(el);
+    expect(rootNode.query("//main/DefaultItem")[0].foQueryLeafNode!.element).toBe(el);
   });
 
   it("renames a leaf preserving shared names", () => {
@@ -289,7 +326,7 @@ describe("Tree building and XPath queries", () => {
     const main = new FoQueryParentNode("main", rootNode.root);
     rootNode.appendParent(main);
 
-    const el = document.createElement("button");
+    const el = mountButton();
     const leaf = new FoQueryLeafNode(["SelectedItem", "DefaultItem"], rootNode.root);
     main.appendLeaf(leaf, el);
 
@@ -317,8 +354,8 @@ describe("Tree building and XPath queries", () => {
     rootNode.appendParent(header);
     rootNode.appendParent(main);
 
-    const el1 = document.createElement("button");
-    const el2 = document.createElement("button");
+    const el1 = mountButton();
+    const el2 = mountButton();
     header.appendLeaf(new FoQueryLeafNode(["SelectedItem"], rootNode.root), el1);
     main.appendLeaf(new FoQueryLeafNode(["SelectedItem"], rootNode.root), el2);
 
@@ -340,8 +377,8 @@ describe("Tree building and XPath queries", () => {
     const sidebar = new FoQueryParentNode("sidebar", rootNode.root);
     main.appendParent(sidebar);
 
-    const el1 = document.createElement("button");
-    const el2 = document.createElement("button");
+    const el1 = mountButton();
+    const el2 = mountButton();
     main.appendLeaf(new FoQueryLeafNode(["SelectedItem"], rootNode.root), el1);
     sidebar.appendLeaf(new FoQueryLeafNode(["DefaultItem"], rootNode.root), el2);
 

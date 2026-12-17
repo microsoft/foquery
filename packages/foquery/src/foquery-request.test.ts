@@ -338,7 +338,7 @@ describe("FoQueryRequest", () => {
     expect(request.diagnostics!.matchedElements.length).toBe(1);
     expect(request.diagnostics!.candidates.length).toBe(1);
     expect(request.diagnostics!.winner).toBeDefined();
-    expect(request.diagnostics!.winner!.foQueryLeafNode!.element.deref()).toBe(el);
+    expect(request.diagnostics!.winner!.foQueryLeafNode!.element).toBe(el);
     document.body.removeChild(el);
   });
 
@@ -409,7 +409,7 @@ describe("FoQueryRequest", () => {
 
     expect(request.diagnostics!.matchedElements.length).toBe(2);
     expect(request.diagnostics!.candidates.length).toBe(2);
-    expect(request.diagnostics!.winner!.foQueryLeafNode!.element.deref()).toBe(el2);
+    expect(request.diagnostics!.winner!.foQueryLeafNode!.element).toBe(el2);
     document.body.removeChild(el1);
     document.body.removeChild(el2);
   });
@@ -2278,8 +2278,6 @@ describe("FoQueryRequest", () => {
   });
 
   describe("garbage-collected elements", () => {
-    const collected = { deref: () => undefined } as unknown as WeakRef<HTMLElement>;
-
     it("skips a leaf whose element was collected and focuses a live match", async () => {
       const rootNode = new FoQueryRootNode(window);
       const main = new FoQueryParentNode("main", rootNode.root);
@@ -2293,7 +2291,7 @@ describe("FoQueryRequest", () => {
       main.appendLeaf(live, liveButton);
       live.onFocusIn();
       dead.onFocusIn();
-      dead.leaf.element = collected;
+      vi.spyOn(dead.leaf, "element", "get").mockReturnValue(undefined);
 
       try {
         const request = new FoQueryRequest("//main/Item", rootNode.root, { timeout: 500 });
@@ -2312,7 +2310,7 @@ describe("FoQueryRequest", () => {
       rootNode.appendParent(main);
       const dead = new FoQueryLeafNode(["Item"], rootNode.root);
       main.appendLeaf(dead, document.createElement("button"));
-      dead.leaf.element = collected;
+      vi.spyOn(dead.leaf, "element", "get").mockReturnValue(undefined);
       const liveButton = document.createElement("button");
       document.body.append(liveButton);
 
@@ -2445,6 +2443,21 @@ describe("FoQueryRequest", () => {
       } finally {
         recent.remove();
         chosen.remove();
+      }
+    });
+
+    it("keeps a pending request alive when a registered leaf connects later", async () => {
+      const root = new FoQueryRootNode(window);
+      const button = document.createElement("button");
+      root.appendLeaf(new FoQueryLeafNode(["Item"], root.root), button);
+      const request = root.requestFocus("//Item", { timeout: 500 });
+      try {
+        expect(root.query("//Item")).toEqual([]);
+        document.body.append(button);
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(document.activeElement).toBe(button);
+      } finally {
+        button.remove();
       }
     });
 

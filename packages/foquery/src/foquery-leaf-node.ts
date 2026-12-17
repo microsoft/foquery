@@ -9,7 +9,7 @@ import { recordFocus } from "./focus-history.js";
 export class FoQueryLeafNode implements Types.FoQueryLeafNode {
   #root: Types.RootNode;
   #parent: Types.ParentNode | undefined;
-  #element: HTMLElement | undefined;
+  #element?: WeakRef<HTMLElement>;
   #unbind?: () => void;
   #attached = false;
 
@@ -21,10 +21,13 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
     const names = uniqueNames(inputNames);
     validateNames(root.xmlDoc, names);
 
+    const getElement = () => this.#element?.deref();
     this.leaf = {
       xmlElements: new Map(),
       names,
-      element: undefined!,
+      get element() {
+        return getElement();
+      },
       parent: undefined,
       lastFocused: undefined,
       focus,
@@ -107,8 +110,7 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
     this.#attached = true;
 
     this.#parent = parent;
-    this.#element = element;
-    this.leaf.element = new WeakRef(element);
+    this.#element = new WeakRef(element);
 
     element.addEventListener("focusin", this.onFocusIn, true);
 
@@ -131,7 +133,7 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
     if (!this.#attached) return;
     this.#attached = false;
 
-    this.#element?.removeEventListener("focusin", this.onFocusIn, true);
+    this.leaf.element?.removeEventListener("focusin", this.onFocusIn, true);
     this.#unbind?.();
     this.#unbind = undefined;
     this.#element = undefined;
@@ -170,7 +172,7 @@ export function recordLeafFocus(
   event?: Event,
   attaching = false,
 ): void {
-  const element = leaf.element.deref();
+  const element = leaf.element;
   if (!element) return;
   const target = focusedElementWithin(element) ?? element;
   const alreadyRecorded = attaching && leaf.parent?.lastFocusedElement?.deref() === target;

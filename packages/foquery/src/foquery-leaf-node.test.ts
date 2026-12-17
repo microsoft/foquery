@@ -2,10 +2,16 @@
  * Copyright (c) Microsoft Corporation. All rights reserved.
  * Licensed under the MIT License.
  */
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, onTestFinished, vi } from "vitest";
 import { FoQueryRootNode } from "./foquery-root-node";
 import { FoQueryParentNode } from "./foquery-parent-node";
 import { FoQueryLeafNode } from "./foquery-leaf-node";
+
+function mountButton() {
+  const button = document.body.appendChild(document.createElement("button"));
+  onTestFinished(() => button.remove());
+  return button;
+}
 
 describe("FoQueryLeafNode", () => {
   it("immediately tracks focus already inside a newly registered shadow-tree leaf", () => {
@@ -45,7 +51,7 @@ describe("FoQueryLeafNode", () => {
   it("deduplicates names so remove() leaves no orphaned XML elements", () => {
     const rootNode = new FoQueryRootNode(window);
     const leaf = new FoQueryLeafNode(["A", "B", "A"], rootNode.root);
-    rootNode.appendLeaf(leaf, document.createElement("button"));
+    rootNode.appendLeaf(leaf, mountButton());
 
     expect(leaf.leaf.names).toEqual(["A", "B"]);
     expect(rootNode.query("//A")).toHaveLength(1);
@@ -59,7 +65,7 @@ describe("FoQueryLeafNode", () => {
   it("deduplicates names on rename", () => {
     const rootNode = new FoQueryRootNode(window);
     const leaf = new FoQueryLeafNode(["A"], rootNode.root);
-    rootNode.appendLeaf(leaf, document.createElement("button"));
+    rootNode.appendLeaf(leaf, mountButton());
 
     leaf.rename(["B", "B"]);
 
@@ -76,7 +82,7 @@ describe("FoQueryLeafNode", () => {
     const leaf = new FoQueryLeafNode(["Old"], rootNode.root);
 
     leaf.rename(["New"]);
-    rootNode.appendLeaf(leaf, document.createElement("button"));
+    rootNode.appendLeaf(leaf, mountButton());
 
     expect(rootNode.query("//Old")).toHaveLength(0);
     expect(rootNode.query("//New")).toHaveLength(1);
@@ -85,7 +91,7 @@ describe("FoQueryLeafNode", () => {
   it("does not notify subscribers when renamed to the same names", () => {
     const rootNode = new FoQueryRootNode(window);
     const leaf = new FoQueryLeafNode(["A", "B"], rootNode.root);
-    rootNode.appendLeaf(leaf, document.createElement("button"));
+    rootNode.appendLeaf(leaf, mountButton());
     const listener = vi.fn();
     rootNode.root.subscribe(listener);
 
@@ -102,7 +108,7 @@ describe("FoQueryLeafNode", () => {
     const rootNode = new FoQueryRootNode(window);
     const names = ["A"];
     const leaf = new FoQueryLeafNode(names, rootNode.root);
-    rootNode.appendLeaf(leaf, document.createElement("button"));
+    rootNode.appendLeaf(leaf, mountButton());
 
     names.push("B");
     leaf.rename(names);
@@ -115,7 +121,7 @@ describe("FoQueryLeafNode", () => {
     const main = new FoQueryParentNode("main", rootNode.root);
     rootNode.appendParent(main);
     const leaf = new FoQueryLeafNode(["A"], rootNode.root);
-    main.appendLeaf(leaf, document.createElement("button"));
+    main.appendLeaf(leaf, mountButton());
 
     leaf.onFocusIn();
     leaf.rename(["A", "B"]);
@@ -127,12 +133,17 @@ describe("FoQueryLeafNode", () => {
   it("can be re-attached after remove()", () => {
     const rootNode = new FoQueryRootNode(window);
     const leaf = new FoQueryLeafNode(["A"], rootNode.root);
-    const el = document.createElement("button");
+    const el = mountButton();
 
+    expect(leaf.leaf.element).toBeUndefined();
     rootNode.appendLeaf(leaf, el);
+    expect(leaf.leaf.element).toBe(el);
     leaf.onFocusIn();
     leaf.remove();
-    rootNode.appendLeaf(leaf, el);
+    expect(leaf.leaf.element).toBeUndefined();
+    const replacement = mountButton();
+    rootNode.appendLeaf(leaf, replacement);
+    expect(leaf.leaf.element).toBe(replacement);
 
     expect(rootNode.query("//A")).toHaveLength(1);
     expect(rootNode.query("//A[@lastFocused]")).toHaveLength(1);
@@ -143,7 +154,7 @@ describe("FoQueryLeafNode", () => {
     const rootNode = new FoQueryRootNode(window);
     const focus = vi.fn(() => true);
     const leaf = new FoQueryLeafNode(["A"], rootNode.root, focus);
-    const el = document.createElement("button");
+    const el = mountButton();
 
     rootNode.appendLeaf(leaf, el);
     leaf.remove();
@@ -155,7 +166,7 @@ describe("FoQueryLeafNode", () => {
   it("ignores repeated attach and remove calls", () => {
     const rootNode = new FoQueryRootNode(window);
     const leaf = new FoQueryLeafNode(["A"], rootNode.root);
-    const el = document.createElement("button");
+    const el = mountButton();
 
     rootNode.appendLeaf(leaf, el);
     rootNode.appendLeaf(leaf, el);
@@ -174,7 +185,7 @@ describe("FoQueryLeafNode", () => {
     expect(() => new FoQueryLeafNode(["Good", "bad name"], rootNode.root)).toThrow();
 
     const leaf = new FoQueryLeafNode(["A"], rootNode.root);
-    parent.appendLeaf(leaf, document.createElement("button"));
+    parent.appendLeaf(leaf, mountButton());
 
     expect(() => leaf.rename(["A", "B", "1invalid"])).toThrow();
     expect(leaf.leaf.names).toEqual(["A"]);

@@ -37,6 +37,7 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
       xmlElement: xmlDoc.documentElement,
       name: rootName,
       history: this.history,
+      query: (xpath) => this.query(xpath),
       historyLimit: options?.historyLimit,
       allowHistoryDuplicates: options?.allowHistoryDuplicates,
       parent: undefined,

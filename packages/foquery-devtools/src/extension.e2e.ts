@@ -701,48 +701,26 @@ test.describe("devtools panel UI against live example app", () => {
 
   test.describe("check callback diagnostics in devtools", () => {
     test("pending check event is not duplicated on tree mutations", async () => {
-      // Uncheck Focus Ready
       await app.uncheck("#focus-ready-toggle");
-
-      // Click Progressive in the app to trigger content rebuild
-      await app.click("text=Progressive");
-
-      // Wait for content to be removed
-      await panel.waitForFunction(
-        () => document.getElementById("xpath-results")?.textContent === "",
-        undefined,
-        { timeout: 3000 },
-      );
-
-      // Type //messages/thread/SelectedItem and Focus
       await panel.fill("#xpath-input", "//messages/thread/SelectedItem");
-      await panel.waitForFunction(
-        () => document.getElementById("focus-btn")?.hasAttribute("disabled") === false,
-        undefined,
-        { timeout: 15000 },
-      );
+      const results = panel.locator("#xpath-results");
+      await expect(results).toHaveText("1 result");
+
+      // The empty search box also reports no matches. Wait for the live leaf
+      // to disappear before issuing the request that will see it reconnect.
+      await app.click("text=Progressive");
+      await expect(results).toHaveText("0 results");
       await panel.click("#focus-btn");
 
-      // Wait for events to appear (SelectedItem matched but blocked by check)
-      await panel.waitForFunction(
-        () => {
-          const headings = document.querySelectorAll("#diagnostics .diag-section h3");
-          return Array.from(headings).some((h) => h.textContent === "Events");
-        },
-        undefined,
-        { timeout: 15000 },
-      );
+      // Partial matches also create an Events section. Wait for the actual check.
+      const pendingItems = panel.locator("#diagnostics .diag-item").filter({
+        hasText: "matched-pending-checks",
+      });
+      await expect(pendingItems).toHaveText([/SelectedItem/], { timeout: 15000 });
 
       // Wait a couple more poll cycles for potential duplicates
       await panel.waitForTimeout(2000);
-
-      // There should be exactly one "matched-pending-checks" entry, not duplicates
-      const pendingItems = await panel.$$eval("#diagnostics .diag-item", (els) =>
-        els.map((el) => el.textContent).filter((t) => t?.includes("matched-pending-checks")),
-      );
-
-      expect(pendingItems.length).toBe(1);
-      expect(pendingItems[0]).toContain("SelectedItem");
+      await expect(pendingItems).toHaveCount(1);
     });
 
     test("timed out request shows 'timed out' in devtools, not 'waiting'", async () => {

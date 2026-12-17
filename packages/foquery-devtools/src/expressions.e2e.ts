@@ -45,7 +45,7 @@ test.describe("devtools expressions", () => {
   });
 
   test("keeps tree node ids stable when earlier siblings are added", () => {
-    const leaf = (names: string[]) => ({ names, lastFocused: undefined, xmlElements: new Map() });
+    const leaf = (names: string[]) => ({ names, element: { isConnected: true } });
     const parent = (name: string, children: unknown[] = [], leafs: unknown[] = []) => ({
       name,
       children,
@@ -81,7 +81,7 @@ test.describe("devtools expressions", () => {
     const leafElement = (name: string) => ({
       foQueryLeafNode: {
         names: [name],
-        element: { deref: () => ({ dispatchEvent: () => dispatched.push(name) }) },
+        element: { dispatchEvent: () => dispatched.push(name) },
       },
     });
     const run = (status: number) => {

@@ -259,7 +259,8 @@ export class FoQueryRequest implements Types.Request {
   }
 
   #query(xpath: string, contextNode: Types.ParentNode): Types.XmlElement[] {
-    return evaluateXPath(this._root.xmlDoc, contextNode.xmlElement, xpath);
+    // Keep polling registered targets that can mount without another tree notification.
+    return evaluateXPath(this._root.xmlDoc, contextNode.xmlElement, xpath, true);
   }
 
   #matchPath(): void {
@@ -415,7 +416,7 @@ export class FoQueryRequest implements Types.Request {
             () => this.#matchPath(),
           );
           if (!this.#delegation?.isCandidate(target)) continue;
-        } else if (!target.element.deref()) continue;
+        }
         this.#focusSources.set(
           xmlElement,
           target.lastFocused === undefined && fallbackParent ? fallbackParent : target,
@@ -471,7 +472,7 @@ export class FoQueryRequest implements Types.Request {
       if (!frame) return false;
       ready = this.#passesAllChecks(remote.iframeParentNode, frame);
     } else if (leaf) {
-      const el = leaf.element.deref();
+      const el = leaf.element;
       if (!el) return false;
       const previousFocus = getFocusOrder(leaf);
       ready = this.#passesAllChecks(leaf, el) && this.#tryFocusLeaf(leaf, el);
@@ -516,14 +517,14 @@ export class FoQueryRequest implements Types.Request {
     // Honor registered checks and focus overrides, but restore a focused descendant itself.
     let leaf: Types.LeafNode | undefined;
     for (const candidate of owner.leafs) {
-      const container = candidate.element.deref();
-      if (container?.contains(el) && (!leaf || leaf.element.deref()?.contains(container))) {
+      const container = candidate.element;
+      if (container?.contains(el) && (!leaf || leaf.element?.contains(container))) {
         leaf = candidate;
       }
     }
     const previousFocus = getFocusOrder(owner);
     if (!this.#passesAllChecks(leaf ?? owner, el)) return false;
-    const exact = leaf?.element.deref() === el ? leaf : undefined;
+    const exact = leaf?.element === el ? leaf : undefined;
     if (!this.#tryFocusLeaf(exact, el)) return false;
     if (getFocusOrder(owner) === previousFocus && hasFocusWithin(el)) {
       if (exact) recordLeafFocus(exact, this._root);

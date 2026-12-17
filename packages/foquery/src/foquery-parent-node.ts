@@ -37,11 +37,12 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
 
     this.#xmlElement = xmlElement;
 
-    xmlElement.foQueryParentInst = this;
     xmlElement.foQueryParentNode = this.node = {
       xmlElement,
       name,
       history: this.history,
+      query: (xpath) => this.query(xpath),
+      requestFocus: (xpath, options) => this.requestFocus(xpath, options),
       historyLimit: options?.historyLimit,
       allowHistoryDuplicates: options?.allowHistoryDuplicates,
       parent: undefined,
@@ -95,7 +96,6 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
       newXmlElement.setAttribute("lastFocused", this.node.lastFocused.toString());
     }
     newXmlElement.foQueryParentNode = this.node;
-    newXmlElement.foQueryParentInst = this;
 
     while (this.#xmlElement.firstChild) {
       newXmlElement.appendChild(this.#xmlElement.firstChild);
@@ -106,7 +106,6 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
     }
 
     delete this.#xmlElement.foQueryParentNode;
-    delete this.#xmlElement.foQueryParentInst;
     this.#xmlElement = newXmlElement;
     this.node.xmlElement = newXmlElement;
 

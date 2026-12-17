@@ -26,9 +26,10 @@ export function evaluateXPath(
   xmlDoc: Document,
   contextNode: Node,
   xpath: string,
+  includeDetached = false,
 ): Types.XmlElement[] {
   const history = parseHistoryExpression(xpath);
-  if (!history) return evaluateNative(xmlDoc, contextNode, xpath);
+  if (!history) return evaluateNative(xmlDoc, contextNode, xpath, includeDetached);
   const root = rootForDocument(xmlDoc);
   if (!root) return [];
   const { selector, includeChildren, descending, limit, index } = history;
@@ -37,7 +38,12 @@ export function evaluateXPath(
   return elements[index] ? [elements[index]] : [];
 }
 
-function evaluateNative(xmlDoc: Document, contextNode: Node, xpath: string): Types.XmlElement[] {
+function evaluateNative(
+  xmlDoc: Document,
+  contextNode: Node,
+  xpath: string,
+  includeDetached = false,
+): Types.XmlElement[] {
   try {
     const result = xmlDoc.evaluate(
       xpath,
@@ -50,10 +56,14 @@ function evaluateNative(xmlDoc: Document, contextNode: Node, xpath: string): Typ
     const elements: Types.XmlElement[] = [];
 
     for (let i = 0; i < result.snapshotLength; i++) {
-      const node = result.snapshotItem(i);
-      if (node?.nodeType === 1) {
-        elements.push(node as Types.XmlElement);
+      const node = result.snapshotItem(i) as Types.XmlElement | null;
+      if (node?.nodeType !== 1) continue;
+      if (node.foQueryLeafNode || node.foQueryRemoteFrameRef) {
+        const target =
+          node.foQueryLeafNode?.element ?? node.foQueryRemoteFrameRef?.iframeElement.deref();
+        if (!target || (!includeDetached && !target.isConnected)) continue;
       }
+      elements.push(node);
     }
 
     return elements;
