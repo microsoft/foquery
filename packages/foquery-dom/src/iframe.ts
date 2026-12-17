@@ -8,7 +8,8 @@ import type { FoQueryIFrameParentOptions, FoQueryChildFrameOptions } from "foque
 import type { FoQueryDOMRoot } from "./foquery-dom-root.js";
 import {
   type FoQueryDOMParent,
-  detachMovedParent,
+  detachMovedBindings,
+  publishBinding,
   getCore,
   trackBinding,
   untrackBinding,
@@ -36,7 +37,7 @@ export class FoQueryDOMIFrameParent {
   constructor(iframe: HTMLIFrameElement, coreNode: FoQueryIFrameParentNode, root?: Types.RootNode) {
     this.#iframe = iframe;
     this.#coreNode = coreNode;
-    detachMovedParent(iframe);
+    detachMovedBindings(this.node.xmlElement.ownerDocument, iframe);
     iframe.setAttribute(PARENT_ATTR, coreNode.node.name);
     iframe.setAttribute(FRAME_ID_ATTR, coreNode.frameId);
     // Without an explicit frameId the core node adopts the one announced by the child.
@@ -80,8 +81,8 @@ export function appendIFrameParent(
 ): FoQueryDOMIFrameParent {
   const { root, node } = target[getCore]();
   const coreNode = new FoQueryIFrameParentNode(name, root, iframe, options);
-  node.appendParent(coreNode);
-  return new FoQueryDOMIFrameParent(iframe, coreNode, root);
+  const binding = new FoQueryDOMIFrameParent(iframe, coreNode, root);
+  return publishBinding(target, binding, () => node.appendParent(coreNode));
 }
 
 export function connectFoQueryDOMChildFrame(

@@ -3,13 +3,19 @@
  * Licensed under the MIT License.
  */
 
+export const DEVTOOLS_BRIDGE_VERSION = 2;
+
 export function serializeTreeExpression(globalName: string): string {
   return `(function() {
     var inst = window[${JSON.stringify(globalName)}];
     if (!inst) return null;
     var root = inst.root;
+    // Unversioned history builds already implement the v2 node contract.
+    var version = inst.__FOQUERY_DEVTOOLS_VERSION__ ?? (typeof inst.history === "function" ? 2 : 1);
+    if (version !== ${DEVTOOLS_BRIDGE_VERSION}) return { incompatible: true };
     ${nodeIdSnippet()}
     ${leafElementSnippet()}
+    ${serializeElSnippet()}
 
     function serializeParent(node) {
       var focusType = null;
@@ -43,7 +49,8 @@ export function serializeTreeExpression(globalName: string): string {
 
       Array.prototype.forEach.call(node.xmlElement.children, function(childEl) {
         if (childEl.foQueryRemoteFrameRef) {
-          children.push(serializeRemoteElement(childEl));
+          var remote = serializeRemoteElement(childEl);
+          if (remote) children.push(remote);
         }
       });
 
@@ -52,17 +59,11 @@ export function serializeTreeExpression(globalName: string): string {
     }
 
     function serializeRemoteElement(el) {
-      var type = el.getAttribute("type") === "leaf" ? "leaf" : "parent";
-      var remoteRef = el.foQueryRemoteFrameRef;
-      var result = {
-        type: type,
-        name: el.tagName,
-        lastFocused: remoteRef && remoteRef.lastFocused,
-        remoteFrameId: remoteRef && remoteRef.frameId,
-        remoteXPath: remoteRef && remoteRef.childXPath
-      };
-      if (type === "parent") {
-        result.children = Array.prototype.map.call(el.children, serializeRemoteElement);
+      var ref = el.foQueryRemoteFrameRef;
+      if (ref.unavailable || !ref.iframeElement.deref()?.isConnected) return null;
+      var result = serializeEl(el);
+      if (result.type === "parent") {
+        result.children = Array.prototype.map.call(el.children, serializeRemoteElement).filter(Boolean);
       }
       return result;
     }
@@ -96,12 +97,20 @@ export function nodeIdSnippet(): string {
 export function serializeElSnippet(): string {
   return `
     function serializeEl(el) {
+      if (el.ownerDocument && el.ownerDocument !== root.xmlDoc) {
+        return { type: "dom", name: "<" + el.localName + (el.id ? ' id="' + el.id + '"' : "") + ">" };
+      }
       if (el.foQueryRemoteFrameRef) {
-        return { type: el.getAttribute("type") === "leaf" ? "leaf" : "parent", name: el.tagName, lastFocused: el.foQueryRemoteFrameRef.lastFocused, remoteFrameId: el.foQueryRemoteFrameRef.frameId, remoteXPath: el.foQueryRemoteFrameRef.childXPath };
+        var ref = el.foQueryRemoteFrameRef;
+        return {
+          type: ref.leaf ? "leaf" : "parent", name: el.tagName, lastFocused: ref.lastFocused,
+          remoteParentId: nodeId(ref.iframeParentNode), remoteFrameId: ref.frameId, remoteXPath: ref.childXPath
+        };
       } else if (el.foQueryLeafNode) {
         return { type: "leaf", name: el.foQueryLeafNode.names.join(", "), lastFocused: el.foQueryLeafNode.lastFocused, leafId: nodeId(el.foQueryLeafNode) };
-      } else if (el.foQueryParentNode) {
-        return { type: "parent", name: el.foQueryParentNode.name, lastFocused: el.foQueryParentNode.lastFocused, parentId: nodeId(el.foQueryParentNode) };
+      } else if (el === root.xmlElement || el.foQueryParentNode) {
+        var parent = el === root.xmlElement ? root : el.foQueryParentNode;
+        return { type: "parent", name: parent.name, lastFocused: parent.lastFocused, parentId: nodeId(parent) };
       }
       return { type: "unknown", name: el.tagName };
     }
@@ -124,8 +133,6 @@ function leafElementSnippet(): string {
   return `
     function leafElement(leaf) {
       var el = leaf.element;
-      // Older versions exposed a WeakRef instead of the element getter.
-      if (el && typeof el.deref === "function") el = el.deref();
       return el && el.isConnected ? el : null;
     }
   `;
@@ -159,43 +166,28 @@ export function queryXPathExpression(
     var inst = window[${JSON.stringify(globalName)}];
     if (!inst || !inst.root) return { error: false, results: [] };
     var root = inst.root;
-    var xmlDoc = root.xmlDoc;
-    ${leafElementSnippet()}
-
-    function evalXPath(xpath, ctx) {
-      var r = xmlDoc.evaluate(xpath, ctx, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-      var els = [];
-      for (var i = 0; i < r.snapshotLength; i++) {
-        var n = r.snapshotItem(i);
-        if (n && n.nodeType === 1 && (!n.foQueryLeafNode || leafElement(n.foQueryLeafNode))) els.push(n);
-      }
-      return els;
-    }
-
+    ${nodeIdSnippet()}
+    ${serializeElSnippet()}
     try {
-      ${nodeIdSnippet()}
       ${contextSetup}
 
-      // Same context as requestFocus(), which evaluates relative to the root element.
-      var ctxEl = contextNode ? contextNode.xmlElement : root.xmlElement;
-      var results = evalXPath(${JSON.stringify(xpath)}, ctxEl);
-      return {
-        error: false,
-        results: results.map(function(el) {
-          if (el.foQueryRemoteFrameRef) {
-            return { type: el.getAttribute("type") === "leaf" ? "leaf" : "parent", name: el.tagName, remoteFrameId: el.foQueryRemoteFrameRef.frameId, remoteXPath: el.foQueryRemoteFrameRef.childXPath };
-          } else if (el.foQueryLeafNode) {
-            return { type: "leaf", name: el.foQueryLeafNode.names.join(", "), leafId: nodeId(el.foQueryLeafNode) };
-          } else if (el.foQueryParentNode) {
-            return { type: "parent", name: el.foQueryParentNode.name, parentId: nodeId(el.foQueryParentNode) };
-          }
-          return { type: "unknown", name: el.tagName };
-        })
-      };
+      var results = (contextNode || inst).query(${JSON.stringify(xpath)});
+      // query() returns [] both for invalid syntax and for valid selectors with no matches.
+      if (!results.length) {
+        root.xmlDoc.evaluate(${JSON.stringify(nativeSelector(xpath))}, (contextNode || root).xmlElement, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+      }
+      return { error: false, results: results.map(serializeEl) };
     } catch (e) {
       return { error: true, results: [] };
     }
   })()`;
+}
+
+// Validate just the selector of an empty history query, not the FoQuery-only wrapper.
+function nativeSelector(xpath: string): string {
+  const history =
+    /^\s*history\s*\(([\s\S]*?)(?:\s*,\s*(?:true|false)(?:\(\))?(?:\s*,\s*(?:true|false)(?:\(\))?(?:\s*,\s*\d+)?)?)?\s*\)\s*(?:\[\s*\d+\s*\])?\s*$/;
+  return history.exec(xpath)?.[1] ?? xpath;
 }
 
 export function focusExpression(
@@ -219,9 +211,6 @@ export function focusExpression(
     ${contextSetup}
 
     var target = contextNode && contextNode !== root ? contextNode : inst;
-    // Older FoQuery builds exposed parent requests on a separate instance.
-    if (!target.requestFocus) target = target.xmlElement.foQueryParentInst;
-    if (!target) return null;
     var req = target.requestFocus(${JSON.stringify(xpath)});
     return serializeDiag(req) || { matched: [], candidates: [], winner: null, status: "waiting", xpath: ${JSON.stringify(xpath)} };
   })()`;
@@ -260,6 +249,7 @@ export function activeRequestExpression(globalName: string): string {
 
     var inst = window[${JSON.stringify(globalName)}];
     if (!inst || (req._root && req._root !== inst.root)) return null;
+    var root = inst.root;
 
     ${nodeIdSnippet()}
     ${serializeElSnippet()}

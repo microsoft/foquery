@@ -17,7 +17,7 @@ export interface FoQueryIFrameParentProps {
   targetOrigin: string;
   verifySource?: boolean;
   focus?: string;
-  arbiter?: (candidates: Types.XmlElement[]) => Types.XmlElement;
+  arbiter?: (candidates: Types.FoQueryXmlElement[]) => Types.FoQueryXmlElement;
   children?: React.ReactNode;
 }
 

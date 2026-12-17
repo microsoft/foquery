@@ -14,6 +14,56 @@ function mountButton() {
 }
 
 describe("Tree building and XPath queries", () => {
+  it("does not count reowned entries against capacity and tracks open shadow descendants", async () => {
+    const root = new FoQueryRootNode(window, "Root", { historyLimit: 2 });
+    const parent = new FoQueryParentNode("Panel", root.root);
+    root.appendParent(parent);
+    const section = document.body.appendChild(document.createElement("div"));
+    const unbind = parent.bindRegion(section);
+    const first = mountButton();
+    const moved = mountButton();
+    section.append(first, moved);
+    const inner = section
+      .attachShadow({ mode: "open" })
+      .appendChild(document.createElement("button"));
+    try {
+      // Light DOM children need a slot to remain focusable.
+      section.shadowRoot!.appendChild(document.createElement("slot"));
+      first.focus();
+      moved.focus();
+      document.body.append(moved);
+      inner.focus();
+      expect(root.getParentForElement(inner)).toBe(parent.node);
+      expect(parent.history()).toEqual([inner, first]);
+      inner.blur();
+      await parent.requestFocus("history(.)[1]", { timeout: 500 }).promise;
+      expect(section.shadowRoot!.activeElement).toBe(inner);
+    } finally {
+      unbind();
+      section.remove();
+    }
+  });
+
+  it("ignores a leaf in a foreign document and stops listening on disposal", () => {
+    const root = new FoQueryRootNode(window);
+    const button = mountButton();
+    const leaf = new FoQueryLeafNode(["Item"], root.root);
+    root.appendLeaf(leaf, button);
+    button.focus();
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    try {
+      frame.contentDocument!.body.append(button);
+      expect(root.query("//Item")).toEqual([]);
+      expect(root.history()).toEqual([]);
+      document.body.append(button);
+      root.dispose();
+      button.focus();
+      expect(root.history()).toEqual([]);
+    } finally {
+      frame.remove();
+    }
+  });
+
   it("hides disconnected leaf aliases and prunes their visits before indexing history", async () => {
     const root = new FoQueryRootNode(window);
     const panel = new FoQueryParentNode("Panel", root.root);

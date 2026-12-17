@@ -65,7 +65,9 @@ Nodes are tagged with data attributes for identification:
 
 ## Auto-cleanup
 
-When a DOM element with `data-foquery-parent` or `data-foquery-leaf` (including iframes added with `appendIFrameParent`) is removed from the root container (including nested removals), the `MutationObserver` on the root automatically calls `remove()` on the corresponding node. Elements moved within the same root and bindings owned by a separate nested root are left attached. When moving an element out of one root and into another, you can register it in the new root immediately, without waiting for the old observer to run.
+Calling `remove()` on a DOM parent also tears down its logical descendants, including leaves and iframe bindings, even if their elements remain mounted.
+
+When an element leaves the root container, the root's `MutationObserver` calls `remove()` on all its bindings and those of its DOM descendants. Elements moved within the same root and bindings owned by a separate nested root are left attached. Registering a moved element in a new root immediately releases all of its registrations in roots it left, without waiting for their observers.
 
 ## Optional iframe API
 

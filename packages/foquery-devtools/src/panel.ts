@@ -3,11 +3,13 @@
  * Licensed under the MIT License.
  */
 import {
+  DEVTOOLS_BRIDGE_VERSION,
   serializeTreeExpression,
   queryXPathExpression,
   focusExpression,
   activeRequestExpression,
   findLeafByIdSnippet,
+  findParentByIdSnippet,
   nodeIdSnippet,
 } from "./expressions.js";
 
@@ -33,39 +35,50 @@ let selectedParentId: number | null = null;
 
 const HIGHLIGHT_KEY = "__FOQUERY_DEVTOOLS_HIGHLIGHT__";
 
-function evalInPage(expression: string): Promise<unknown> {
+function evalInPage(expression: string, frameURL?: string): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    chrome.devtools.inspectedWindow.eval(expression, (result, exceptionInfo) => {
-      if (exceptionInfo?.isException) reject(exceptionInfo.value);
-      else resolve(result);
-    });
+    chrome.devtools.inspectedWindow.eval(
+      expression,
+      frameURL ? { frameURL } : {},
+      (result, exceptionInfo) => {
+        if (exceptionInfo?.isException || exceptionInfo?.isError)
+          reject(exceptionInfo.value ?? exceptionInfo.description);
+        else resolve(result);
+      },
+    );
   });
 }
 
 // --- Types ---
 
-interface SerializedNode {
+interface RemoteTarget {
+  remoteParentId: number;
+  remoteFrameId: string;
+  remoteXPath: string;
+}
+
+function isRemoteTarget(target: Partial<RemoteTarget> | null): target is RemoteTarget {
+  return (
+    target?.remoteParentId !== undefined &&
+    target.remoteFrameId !== undefined &&
+    !!target.remoteXPath
+  );
+}
+
+interface SerializedNode extends DiagEl {
   type: "parent" | "leaf";
-  name: string;
-  lastFocused?: number;
-  leafId?: number;
-  parentId?: number;
-  remoteFrameId?: string;
-  remoteXPath?: string;
   hasFocus?: boolean;
   focusType?: string;
   hasArbiter?: boolean;
   children?: SerializedNode[];
 }
 
-interface DiagEl {
+interface DiagEl extends Partial<RemoteTarget> {
   type: string;
   name: string;
   lastFocused?: number;
   leafId?: number;
   parentId?: number;
-  remoteFrameId?: string;
-  remoteXPath?: string;
 }
 
 interface DiagEvent {
@@ -88,13 +101,11 @@ interface DiagnosticsResult {
   events?: DiagEvent[];
 }
 
-interface ActiveElementInfo {
+interface ActiveElementInfo extends Partial<RemoteTarget> {
   tag: string;
   id?: string;
   className?: string;
   text?: string;
-  remoteFrameId?: string;
-  remoteXPath?: string;
 }
 
 let currentActiveElementInfo: ActiveElementInfo | null = null;
@@ -106,6 +117,7 @@ function activeElementExpression(globalName: string): string {
     var el = document.activeElement;
     if (!el || el === document.body) return null;
     var inst = window[${JSON.stringify(globalName)}];
+    ${nodeIdSnippet()}
 
     function findRemoteActiveElement(iframe) {
       if (!inst || !inst.root) return null;
@@ -117,9 +129,10 @@ function activeElementExpression(globalName: string): string {
         var ref = xmlEl.foQueryRemoteFrameRef;
         var metadata = xmlEl.__FOQUERY_IFRAME_DEVTOOLS_METADATA__;
         var activeElement = metadata && metadata.activeElement;
-        if (ref && activeElement && ref.iframeElement && ref.iframeElement.deref() === iframe) {
+        if (ref && !ref.unavailable && activeElement && ref.iframeElement.deref() === iframe) {
           if (!best || ref.childXPath.length > best.remoteXPath.length) {
             best = Object.assign({}, activeElement, {
+              remoteParentId: nodeId(ref.iframeParentNode),
               remoteFrameId: ref.frameId,
               remoteXPath: ref.childXPath
             });
@@ -181,71 +194,40 @@ function highlightElementExpression(globalName: string, leafId: number): string 
   })()`;
 }
 
-function remoteElementResolverSnippet(
-  globalName: string,
-  frameId: string,
-  remoteXPath: string,
-): string {
+function remoteElementResolverSnippet(globalName: string, target: RemoteTarget): string {
   return `
     var inst = window[${JSON.stringify(globalName)}];
     if (!inst || !inst.root) return null;
-
-    function findRemoteElement(rootEl) {
-      var stack = [rootEl];
-      while (stack.length) {
-        var el = stack.shift();
-        if (el.foQueryRemoteFrameRef &&
-            el.foQueryRemoteFrameRef.frameId === ${JSON.stringify(frameId)} &&
-            el.foQueryRemoteFrameRef.childXPath === ${JSON.stringify(remoteXPath)}) {
-          return el;
-        }
-        Array.prototype.forEach.call(el.children || [], function(child) { stack.push(child); });
+    ${nodeIdSnippet()}
+    ${findParentByIdSnippet(globalName, target.remoteParentId)}
+    if (!contextNode) return null;
+    var stack = [contextNode.xmlElement];
+    var remoteEl = null;
+    while (stack.length) {
+      var el = stack.pop();
+      var ref = el.foQueryRemoteFrameRef;
+      if (ref && ref.iframeParentNode === contextNode &&
+          ref.frameId === ${JSON.stringify(target.remoteFrameId)} &&
+          ref.childXPath === ${JSON.stringify(target.remoteXPath)}) {
+        remoteEl = el;
+        break;
       }
-      return null;
+      Array.prototype.forEach.call(el.children, function(child) { stack.push(child); });
     }
-
-    function resolveRemoteElement(remoteEl) {
-      if (!remoteEl || !remoteEl.foQueryRemoteFrameRef) return null;
-
-      var ref = remoteEl.foQueryRemoteFrameRef;
-      var iframe = ref.iframeElement && ref.iframeElement.deref();
-      if (!iframe) return null;
-
-      return iframe;
-    }
-
-    return resolveRemoteElement(findRemoteElement(inst.root.xmlElement));
+    if (!remoteEl) return null;
   `;
 }
 
 function remoteDevtoolsMessageExpression(
   globalName: string,
-  frameId: string,
-  remoteXPath: string,
-  type: "devtools-highlight" | "devtools-clear-highlight" | "devtools-inspect",
+  target: RemoteTarget,
+  type: "devtools-highlight" | "devtools-clear-highlight",
 ): string {
   return `(function() {
-    var remoteEl = (function() {
-      var inst = window[${JSON.stringify(globalName)}];
-      if (!inst || !inst.root) return null;
-
-      var stack = [inst.root.xmlElement];
-      while (stack.length) {
-        var el = stack.shift();
-        if (el.foQueryRemoteFrameRef &&
-            el.foQueryRemoteFrameRef.frameId === ${JSON.stringify(frameId)} &&
-            el.foQueryRemoteFrameRef.childXPath === ${JSON.stringify(remoteXPath)}) {
-          return el;
-        }
-        Array.prototype.forEach.call(el.children || [], function(child) { stack.push(child); });
-      }
-      return null;
-    })();
-    if (!remoteEl || !remoteEl.foQueryRemoteFrameRef) return false;
-
+    ${remoteElementResolverSnippet(globalName, target)}
     var ref = remoteEl.foQueryRemoteFrameRef;
-    var iframe = ref.iframeElement && ref.iframeElement.deref();
-    if (!iframe || !iframe.contentWindow) return false;
+    var iframe = ref.iframeElement.deref();
+    if (!iframe?.isConnected || !iframe.contentWindow) return;
 
     iframe.contentWindow.postMessage({
       source: "foquery",
@@ -253,47 +235,7 @@ function remoteDevtoolsMessageExpression(
       type: ${JSON.stringify(type)},
       frameId: ref.frameId,
       xpath: ref.childXPath
-    }, ref.targetOrigin || "*");
-    return true;
-  })()`;
-}
-
-function highlightRemoteElementExpression(
-  globalName: string,
-  frameId: string,
-  remoteXPath: string,
-): string {
-  return `(function() {
-    var posted = ${remoteDevtoolsMessageExpression(
-      globalName,
-      frameId,
-      remoteXPath,
-      "devtools-highlight",
-    )};
-    if (posted) return;
-
-    var el = (function() {
-      ${remoteElementResolverSnippet(globalName, frameId, remoteXPath)}
-    })();
-    if (!el) return;
-
-    ${highlightSnippet()}
-  })()`;
-}
-
-function clearRemoteElementExpression(
-  globalName: string,
-  frameId: string,
-  remoteXPath: string,
-): string {
-  return `(function() {
-    ${remoteDevtoolsMessageExpression(
-      globalName,
-      frameId,
-      remoteXPath,
-      "devtools-clear-highlight",
-    )};
-    ${clearHighlightExpression()}
+    }, ref.targetOrigin);
   })()`;
 }
 
@@ -317,28 +259,80 @@ function inspectElementExpression(globalName: string, leafId: number): string {
   })()`;
 }
 
-function inspectRemoteElementExpression(
-  globalName: string,
-  frameId: string,
-  remoteXPath: string,
-): string {
-  return `(function() {
-    var posted = ${remoteDevtoolsMessageExpression(
-      globalName,
-      frameId,
-      remoteXPath,
-      "devtools-inspect",
-    )};
-    if (posted) return;
+interface InspectRoute {
+  frameURL: string;
+  frameKey: string;
+  xpath: string;
+}
 
-    var el = (function() {
-      ${remoteElementResolverSnippet(globalName, frameId, remoteXPath)}
-    })();
-    if (el) inspect(el);
-  })()`;
+async function inspectRemoteElement(target: RemoteTarget): Promise<void> {
+  // inspect() is a DevTools command-line helper, not a global in a message handler.
+  // Resolve each hop in its own frame without exposing child URLs to ancestor pages.
+  const nextRoute = `
+    var ref = remoteEl?.foQueryRemoteFrameRef;
+    var iframe = ref?.iframeElement.deref();
+    var frameKey = remoteEl?.__FOQUERY_IFRAME_DEVTOOLS_METADATA__?.frameKey;
+    if (!iframe?.isConnected || !iframe.src || !frameKey || ref.unavailable) return null;
+    return { frameURL: iframe.src, frameKey, xpath: ref.childXPath };
+  `;
+  try {
+    let route = (await evalInPage(`(function() {
+      ${remoteElementResolverSnippet(globalNameInput.value, target)}
+      ${nextRoute}
+    })()`)) as InspectRoute | null;
+    const visited = new Set<string>();
+    while (route && !visited.has(route.frameKey)) {
+      visited.add(route.frameKey);
+      route = (await evalInPage(
+        `(function() {
+        var resolve = window.__FOQUERY_DEVTOOLS_FRAMES_V2__?.get(${JSON.stringify(route.frameKey)});
+        var remoteEl = resolve?.(${JSON.stringify(route.xpath)});
+        var element = remoteEl?.foQueryLeafNode?.element;
+        if (element?.isConnected) {
+          inspect(element);
+          return null;
+        }
+        ${nextRoute}
+      })()`,
+        route.frameURL,
+      )) as InspectRoute | null;
+    }
+  } catch {
+    // A frame may have navigated or disappeared between evaluations.
+  }
 }
 
 // --- Tree rendering ---
+
+function bindLeafActions(label: HTMLElement, node: DiagEl): void {
+  if (node.type !== "leaf") return;
+  if (node.leafId !== undefined) {
+    const leafId = node.leafId;
+    label.addEventListener("mouseenter", () => {
+      void evalInPage(highlightElementExpression(globalNameInput.value, leafId));
+    });
+    label.addEventListener("mouseleave", () => {
+      void evalInPage(clearHighlightExpression());
+    });
+    label.addEventListener("click", () => {
+      void evalInPage(inspectElementExpression(globalNameInput.value, leafId));
+    });
+  } else if (isRemoteTarget(node)) {
+    label.addEventListener("mouseenter", () => {
+      void evalInPage(
+        remoteDevtoolsMessageExpression(globalNameInput.value, node, "devtools-highlight"),
+      );
+    });
+    label.addEventListener("mouseleave", () => {
+      void evalInPage(
+        remoteDevtoolsMessageExpression(globalNameInput.value, node, "devtools-clear-highlight"),
+      );
+    });
+    label.addEventListener("click", () => {
+      void inspectRemoteElement(node);
+    });
+  }
+}
 
 function renderTree(node: SerializedNode, container: HTMLElement): void {
   const div = document.createElement("div");
@@ -368,35 +362,7 @@ function renderTree(node: SerializedNode, container: HTMLElement): void {
     label.appendChild(meta);
   }
 
-  if (node.type === "leaf" && node.leafId !== undefined) {
-    const leafId = node.leafId;
-    label.addEventListener("mouseenter", () => {
-      void evalInPage(highlightElementExpression(globalNameInput.value, leafId));
-    });
-    label.addEventListener("mouseleave", () => {
-      void evalInPage(clearHighlightExpression());
-    });
-    label.addEventListener("click", () => {
-      void evalInPage(inspectElementExpression(globalNameInput.value, leafId));
-    });
-  } else if (node.type === "leaf" && node.remoteFrameId && node.remoteXPath) {
-    const { remoteFrameId, remoteXPath } = node;
-    label.addEventListener("mouseenter", () => {
-      void evalInPage(
-        highlightRemoteElementExpression(globalNameInput.value, remoteFrameId, remoteXPath),
-      );
-    });
-    label.addEventListener("mouseleave", () => {
-      void evalInPage(
-        clearRemoteElementExpression(globalNameInput.value, remoteFrameId, remoteXPath),
-      );
-    });
-    label.addEventListener("click", () => {
-      void evalInPage(
-        inspectRemoteElementExpression(globalNameInput.value, remoteFrameId, remoteXPath),
-      );
-    });
-  }
+  bindLeafActions(label, node);
 
   if (node.type === "parent") {
     label.addEventListener("click", () => {
@@ -416,18 +382,13 @@ function renderTree(node: SerializedNode, container: HTMLElement): void {
   container.appendChild(div);
 }
 
-function getNodeMatchKey(
-  node: Pick<
-    SerializedNode,
-    "type" | "name" | "leafId" | "parentId" | "remoteFrameId" | "remoteXPath"
-  >,
-): string {
+function getNodeMatchKey(node: DiagEl): string {
   if (node.type === "leaf" && node.leafId !== undefined) return `leaf:${node.leafId}`;
-  if (node.remoteFrameId && node.remoteXPath) {
-    return `remote:${node.remoteFrameId}:${node.remoteXPath}`;
+  if (isRemoteTarget(node)) {
+    return `remote:${node.remoteParentId}:${node.remoteFrameId}:${node.remoteXPath}`;
   }
   if (node.parentId !== undefined) return `parent:${node.parentId}`;
-  return `parent:${node.name}`;
+  return `${node.type}:${node.name}`;
 }
 
 function formatTime(timestamp: number): string {
@@ -561,37 +522,8 @@ function createDiagItem(el: DiagEl, extraClass?: string): HTMLElement {
     item.appendChild(metaSpan);
   }
 
-  if (el.type === "leaf" && el.leafId !== undefined) {
-    const leafId = el.leafId;
-    item.style.cursor = "pointer";
-    item.addEventListener("mouseenter", () => {
-      void evalInPage(highlightElementExpression(globalNameInput.value, leafId));
-    });
-    item.addEventListener("mouseleave", () => {
-      void evalInPage(clearHighlightExpression());
-    });
-    item.addEventListener("click", () => {
-      void evalInPage(inspectElementExpression(globalNameInput.value, leafId));
-    });
-  } else if (el.type === "leaf" && el.remoteFrameId && el.remoteXPath) {
-    const { remoteFrameId, remoteXPath } = el;
-    item.style.cursor = "pointer";
-    item.addEventListener("mouseenter", () => {
-      void evalInPage(
-        highlightRemoteElementExpression(globalNameInput.value, remoteFrameId, remoteXPath),
-      );
-    });
-    item.addEventListener("mouseleave", () => {
-      void evalInPage(
-        clearRemoteElementExpression(globalNameInput.value, remoteFrameId, remoteXPath),
-      );
-    });
-    item.addEventListener("click", () => {
-      void evalInPage(
-        inspectRemoteElementExpression(globalNameInput.value, remoteFrameId, remoteXPath),
-      );
-    });
-  }
+  if (el.type === "leaf") item.style.cursor = "pointer";
+  bindLeafActions(item, el);
 
   return item;
 }
@@ -750,8 +682,14 @@ async function refreshTree(): Promise<void> {
   const globalName = globalNameInput.value;
   const generation = ++treeGeneration;
   try {
-    const tree = (await evalInPage(serializeTreeExpression(globalName))) as SerializedNode | null;
+    const tree = (await evalInPage(serializeTreeExpression(globalName))) as
+      SerializedNode | { incompatible: true } | null;
     if (generation !== treeGeneration) return;
+    if (tree && "incompatible" in tree) {
+      clearRoot();
+      treeEl.textContent = `Incompatible FoQuery bridge. Upgrade the runtime and extension together (v${DEVTOOLS_BRIDGE_VERSION}).`;
+      return;
+    }
     if (tree) {
       statusEl.className = "connected";
       treeEl.innerHTML = "";
@@ -815,14 +753,7 @@ async function runQuery(): Promise<boolean> {
       queryXPathExpression(globalName, xpath, selectedParentId),
     )) as {
       error: boolean;
-      results: {
-        type: "parent" | "leaf";
-        name: string;
-        leafId?: number;
-        parentId?: number;
-        remoteFrameId?: string;
-        remoteXPath?: string;
-      }[];
+      results: DiagEl[];
     };
     if (generation !== queryGeneration) return false;
 
@@ -838,7 +769,9 @@ async function runQuery(): Promise<boolean> {
       xpathStatusEl.className = "valid";
       xpathInput.className = "valid";
       xpathResults.textContent = `${count} result${count !== 1 ? "s" : ""}`;
-      lastQueryMatchKeys = new Set(response.results.map((r) => getNodeMatchKey(r)));
+      lastQueryMatchKeys = new Set(
+        response.results.filter((r) => r.type !== "dom").map(getNodeMatchKey),
+      );
       lastQueryValid = true;
       focusBtn.disabled = false;
     }
@@ -939,12 +872,12 @@ focusBtn.addEventListener("click", () => {
 });
 
 activeElementEl.addEventListener("mouseenter", () => {
-  if (currentActiveElementInfo?.remoteFrameId && currentActiveElementInfo.remoteXPath) {
+  if (isRemoteTarget(currentActiveElementInfo)) {
     void evalInPage(
-      highlightRemoteElementExpression(
+      remoteDevtoolsMessageExpression(
         globalNameInput.value,
-        currentActiveElementInfo.remoteFrameId,
-        currentActiveElementInfo.remoteXPath,
+        currentActiveElementInfo,
+        "devtools-highlight",
       ),
     );
     return;
@@ -952,12 +885,12 @@ activeElementEl.addEventListener("mouseenter", () => {
   void evalInPage(highlightActiveElementExpression());
 });
 activeElementEl.addEventListener("mouseleave", () => {
-  if (currentActiveElementInfo?.remoteFrameId && currentActiveElementInfo.remoteXPath) {
+  if (isRemoteTarget(currentActiveElementInfo)) {
     void evalInPage(
-      clearRemoteElementExpression(
+      remoteDevtoolsMessageExpression(
         globalNameInput.value,
-        currentActiveElementInfo.remoteFrameId,
-        currentActiveElementInfo.remoteXPath,
+        currentActiveElementInfo,
+        "devtools-clear-highlight",
       ),
     );
     return;
@@ -965,14 +898,8 @@ activeElementEl.addEventListener("mouseleave", () => {
   void evalInPage(clearHighlightExpression());
 });
 activeElementEl.addEventListener("click", () => {
-  if (currentActiveElementInfo?.remoteFrameId && currentActiveElementInfo.remoteXPath) {
-    void evalInPage(
-      inspectRemoteElementExpression(
-        globalNameInput.value,
-        currentActiveElementInfo.remoteFrameId,
-        currentActiveElementInfo.remoteXPath,
-      ),
-    );
+  if (isRemoteTarget(currentActiveElementInfo)) {
+    void inspectRemoteElement(currentActiveElementInfo);
     return;
   }
   void evalInPage(inspectActiveElementExpression());

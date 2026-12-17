@@ -379,7 +379,9 @@ describe("FoQuery iframe support", () => {
     expect(parent.iframe).toBe(iframe);
     expect(parent.xmlElement.getAttribute("type")).toBe("parent");
     expect(parent.xmlElement.getAttribute("foquery-iframe")).toBe("true");
-    expect((parent.xmlElement as Types.XmlElement).foQueryIFrameParentNode).toBe(parent.node);
+    expect((parent.xmlElement as Types.FoQueryXmlElement).foQueryIFrameParentNode).toBe(
+      parent.node,
+    );
 
     parent.remove();
     iframe.remove();
@@ -959,7 +961,7 @@ describe("FoQuery iframe support", () => {
     document.body.appendChild(iframe);
     const postMessageSpy = vi.spyOn(iframe.contentWindow!, "postMessage");
     const rootNode = new FoQueryRootNode(window);
-    const arbiter = vi.fn((candidates: Types.XmlElement[]) => candidates[1]);
+    const arbiter = vi.fn((candidates: Types.FoQueryXmlElement[]) => candidates[1]);
     const frame = new FoQueryIFrameParentNode("CardInIframe", rootNode.root, iframe, {
       targetOrigin: "*",
       frameId: "card-frame",
@@ -1024,7 +1026,7 @@ describe("FoQuery iframe support", () => {
     document.body.append(leftIframe, rightIframe);
     const leftPostMessageSpy = vi.spyOn(leftIframe.contentWindow!, "postMessage");
     const rightPostMessageSpy = vi.spyOn(rightIframe.contentWindow!, "postMessage");
-    const rootArbiter = vi.fn((candidates: Types.XmlElement[]) => candidates[1]);
+    const rootArbiter = vi.fn((candidates: Types.FoQueryXmlElement[]) => candidates[1]);
     const rootNode = new FoQueryRootNode(window, "Root", { arbiter: rootArbiter });
     const leftFrame = new FoQueryIFrameParentNode("LeftFrame", rootNode.root, leftIframe, {
       targetOrigin: "*",
@@ -1550,6 +1552,10 @@ describe("FoQuery iframe support", () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
 
       expect(request.status).toBe(RequestStatus.Waiting);
+      expect(postMessageSpy.mock.calls[1][0]).toMatchObject({
+        type: "cancel-focus",
+        requestId: firstMessageData.requestId,
+      });
       expect(request.diagnostics?.events.some((event) => event.type === "degraded")).toBe(true);
 
       dispatchFrameMessage(iframe, {
@@ -1558,13 +1564,15 @@ describe("FoQuery iframe support", () => {
         type: "focus-result",
         frameId: "card-frame",
         requestId: firstMessageData.requestId,
-        status: RequestStatus.Canceled,
+        status: RequestStatus.Succeeded,
       });
+      await Promise.resolve();
+      expect(request.status).toBe(RequestStatus.Waiting);
       dispatchFrameMessage(iframe, createTreeState("card-frame"));
 
       await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(postMessageSpy).toHaveBeenCalledTimes(2);
-      const [secondMessageData] = postMessageSpy.mock.calls[1];
+      expect(postMessageSpy).toHaveBeenCalledTimes(3);
+      const [secondMessageData] = postMessageSpy.mock.calls[2];
       dispatchFrameMessage(iframe, {
         source: FOQUERY_FRAME_MESSAGE_SOURCE,
         version: FOQUERY_FRAME_MESSAGE_VERSION,
@@ -1992,8 +2000,203 @@ describe("FoQuery iframe support", () => {
         frame.remove();
         iframe.remove();
       };
-      return { requestFocus, delegations, answer, dispose };
+      return { rootNode, iframe, frame, requestFocus, delegations, answer, dispose };
     }
+
+    it("exhausts the replacement snapshot when the same pending target reports no candidates", async () => {
+      const { iframe, requestFocus, delegations, answer, dispose } = setUpDelegation();
+      try {
+        const request = requestFocus("//CardInIframe//Card");
+        dispatchFrameMessage(iframe, createTreeState("card-frame"));
+        answer(delegations()[0].requestId, RequestStatus.NoCandidates);
+        await Promise.resolve();
+        expect(delegations()).toHaveLength(1);
+        await expect(request.promise).resolves.toBe(RequestStatus.NoCandidates);
+      } finally {
+        dispose();
+      }
+    });
+
+    it.each(["before request", "in check", "while waiting"])(
+      "tries a live backup when the iframe disconnects %s",
+      async (when) => {
+        const { rootNode, iframe, frame, delegations, dispose } = setUpDelegation();
+        const backup = createButton(document, "Backup");
+        rootNode.appendLeaf(new FoQueryLeafNode(["Backup"], rootNode.root), backup);
+        try {
+          if (when === "before request") iframe.remove();
+          if (when === "in check")
+            frame.registerCheck(() => {
+              iframe.remove();
+              return true;
+            });
+          const request = rootNode.requestFocus("//DefaultFocusable | //Backup", { timeout: 500 });
+          if (when === "while waiting") {
+            expect(delegations()).toHaveLength(1);
+            iframe.remove();
+          } else {
+            expect(delegations()).toHaveLength(0);
+          }
+          await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+          expect(document.activeElement).toBe(backup);
+        } finally {
+          dispose();
+          backup.remove();
+        }
+      },
+    );
+
+    function connectedFrame() {
+      const iframe = document.createElement("iframe");
+      document.body.append(iframe);
+      const parent = new FoQueryRootNode(window);
+      const frame = new FoQueryIFrameParentNode("Frame", parent.root, iframe, {
+        frameId: "connected",
+        targetOrigin: "*",
+        verifySource: false,
+      });
+      parent.appendParent(frame);
+      const child = new FoQueryRootNode(iframe.contentWindow as Window & typeof globalThis);
+      const row = new FoQueryParentNode("Row", child.root);
+      child.appendParent(row);
+      const item = createButton(iframe.contentDocument!, "Item");
+      const leaf = new FoQueryLeafNode(["Item"], child.root);
+      row.appendLeaf(leaf, item);
+      const connection = connectFoQueryChildFrame(child, {
+        frameId: "connected",
+        parentOrigin: "*",
+        verifySource: false,
+      });
+      function dispose() {
+        connection.dispose();
+        frame.remove();
+        child.dispose();
+        parent.dispose();
+        iframe.remove();
+      }
+      return { parent, frame, child, row, item, leaf, dispose };
+    }
+
+    it("coordinates child history in the app but restores the child's actual visit", async () => {
+      const { parent, frame, child, row, item, dispose } = connectedFrame();
+      const region = item.ownerDocument.createElement("section");
+      item.ownerDocument.body.append(region);
+      const visit = createButton(item.ownerDocument, "Unregistered");
+      region.append(visit);
+      const unbind = row.bindRegion(region);
+      const check = vi.fn(() => true);
+      frame.registerCheck(check);
+      try {
+        visit.focus();
+        visit.blur();
+        const xpath = "history(//Row)[1]";
+        expect(child.query(xpath)).toEqual([visit]);
+        const active = parent.requestFocus("//Missing", { timeout: 2000 });
+        const request = child.requestFocus(xpath, { timeout: 1000 });
+        await expect(active.promise).resolves.toBe(RequestStatus.Canceled);
+        expect(active.diagnostics?.cancelReason).toBe("superseded");
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(check).toHaveBeenCalledWith(frame.iframe);
+        expect(item.ownerDocument.activeElement).toBe(visit);
+      } finally {
+        unbind();
+        dispose();
+      }
+    });
+
+    it("routes nested history back through each requesting frame", async () => {
+      const { parent, child, item, dispose } = connectedFrame();
+      const iframe = item.ownerDocument.createElement("iframe");
+      item.ownerDocument.body.append(iframe);
+      const nested = new FoQueryIFrameParentNode("Nested", child.root, iframe, {
+        frameId: "nested",
+        targetOrigin: "*",
+        verifySource: false,
+      });
+      child.appendParent(nested);
+      const nestedRoot = new FoQueryRootNode(iframe.contentWindow as Window & typeof globalThis);
+      const button = createButton(iframe.contentDocument!, "Nested item");
+      nestedRoot.appendLeaf(new FoQueryLeafNode(["Item"], nestedRoot.root), button);
+      const connection = connectFoQueryChildFrame(nestedRoot, {
+        frameId: "nested",
+        parentOrigin: "*",
+        verifySource: false,
+      });
+      try {
+        button.focus();
+        button.blur();
+        await waitForCondition(() => parent.query("//Frame/Nested/Item").length === 1);
+        const active = parent.requestFocus("//Missing", { timeout: 2000 });
+        const request = nestedRoot.requestFocus("history(.)[1]", { timeout: 1000 });
+        await expect(active.promise).resolves.toBe(RequestStatus.Canceled);
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(button.ownerDocument.activeElement).toBe(button);
+      } finally {
+        connection.dispose();
+        nested.remove();
+        nestedRoot.dispose();
+        dispose();
+      }
+    });
+
+    it("cancels a blocked child request when only the outer predicate stops matching", async () => {
+      const { parent, child, row, item, leaf, dispose } = connectedFrame();
+      const enabled = new FoQueryParentNode("Enabled", child.root);
+      row.appendParent(enabled);
+      const check = vi.fn(() => false);
+      leaf.registerCheck(check);
+      const spy = vi.spyOn(item, "focus");
+      try {
+        const request = parent.requestFocus("//Frame/Row[Enabled]/Item", { timeout: 2000 });
+        await waitForCondition(() => check.mock.calls.length > 0);
+        enabled.remove();
+        await waitForCondition(() => !request.diagnostics?.winner);
+        check.mockReturnValue(true);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(spy).not.toHaveBeenCalled();
+        expect(request.status).toBe(RequestStatus.Waiting);
+        row.appendParent(enabled);
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+      } finally {
+        dispose();
+      }
+    });
+
+    it.each(["light", "shadow"])(
+      "publishes %s DOM disconnects and reconnects without changing sibling positions",
+      async (mode) => {
+        const { parent, child, row, item, dispose } = connectedFrame();
+        const doc = item.ownerDocument;
+        const container =
+          mode === "shadow"
+            ? doc.body.appendChild(doc.createElement("div")).attachShadow({ mode: "open" })
+            : doc.body;
+        container.append(item);
+        const backup = createButton(item.ownerDocument, "Backup");
+        row.appendLeaf(new FoQueryLeafNode(["Item"], child.root), backup);
+        try {
+          await waitForCondition(() => parent.query("//Frame/Row/Item").length === 2);
+          const request = parent.requestFocus("//Frame/Row/Item[1]", { timeout: 1000 });
+          await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+          // Wait past the initial snapshot retries; only DOM attachment changes below.
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          item.remove();
+          await waitForCondition(() => parent.query("//Frame/Row/Item").length === 1);
+          expect(parent.query("//Frame/Row/Item[1]")).toHaveLength(0);
+          expect(parent.query("//Frame/Row/Item[2]")[0].foQueryRemoteFrameRef?.childXPath).toBe(
+            "/*/Row/Item[2]",
+          );
+          await expect(
+            parent.requestFocus("//Frame/Row/Item", { timeout: 1000 }).promise,
+          ).resolves.toBe(RequestStatus.Succeeded);
+          expect(backup.ownerDocument.activeElement).toBe(backup);
+          container.append(item);
+          await waitForCondition(() => parent.query("//Frame/Row/Item").length === 2);
+        } finally {
+          dispose();
+        }
+      },
+    );
 
     it("does not re-delegate to a frame target that has no focus candidates", async () => {
       const { requestFocus, delegations, answer, dispose } = setUpDelegation();
@@ -3271,7 +3474,9 @@ describe("FoQuery iframe support", () => {
         rootNode.appendParent(frame);
         dispatchFrameMessage(iframe, createTreeState("card-frame"));
         postMessageSpy.mockClear();
-        const [remote] = rootNode.query("//CardInIframe//DefaultFocusable") as Types.XmlElement[];
+        const [remote] = rootNode.query(
+          "//CardInIframe//DefaultFocusable",
+        ) as Types.FoQueryXmlElement[];
         remote.foQueryRemoteFrameRef!.iframeElement = {
           deref: () => undefined,
         } as unknown as WeakRef<HTMLIFrameElement>;

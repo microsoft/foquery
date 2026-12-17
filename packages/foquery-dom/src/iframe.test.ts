@@ -37,6 +37,21 @@ describe("foquery-dom iframe support", () => {
     }
   });
 
+  it("disconnects iframe bindings when removing a logical ancestor", () => {
+    const container = document.createElement("div");
+    const iframe = container.appendChild(document.createElement("iframe"));
+    const root = new FoQueryDOMRoot(container);
+    try {
+      const panel = root.appendParent(container, "Panel");
+      const frame = appendIFrameParent(panel, iframe, "Frame", { targetOrigin: "*" });
+      panel.remove();
+      expect(frame.node.iframeDelegateFocus).toBeUndefined();
+      expect(iframe.hasAttribute("data-foquery-iframe-parent")).toBe(false);
+    } finally {
+      root.dispose();
+    }
+  });
+
   it("appends an iframe-backed parent and imports child tree state", () => {
     const container = document.createElement("div");
     const iframe = document.createElement("iframe");

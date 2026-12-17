@@ -54,7 +54,7 @@ test.describe("devtools expressions", () => {
     });
     const target = parent("Target", [], [leaf(["Item"])]);
     const root = parent("Root", [target]);
-    const win: Record<string, unknown> = { foquery: { root } };
+    const win: Record<string, unknown> = { foquery: { root, history: () => [] } };
     const serialize = () =>
       new Function("window", `return ${serializeTreeExpression("foquery")}`)(win) as {
         children: { name: string; parentId: number; children: { leafId: number }[] }[];
@@ -74,6 +74,58 @@ test.describe("devtools expressions", () => {
       `return (function() { ${nodeIdSnippet()}${findParentByIdSnippet("foquery", after.parentId)} return contextNode; })()`,
     )(win);
     expect(query).toBe(target);
+  });
+
+  test("query and diagnostics distinguish history elements from logical nodes", () => {
+    const root = { xmlDoc: {} };
+    const button = { ownerDocument: {}, localName: "button", id: "send" };
+    const xpath = "history(//Row)[1]";
+    const win = {
+      foquery: { root, query: (expression: string) => (expression === xpath ? [button] : []) },
+      __FOQUERY_ACTIVE_REQUEST__: {
+        _root: root,
+        status: 2,
+        diagnostics: {
+          matchedElements: [button],
+          candidates: [button],
+          winner: button,
+          events: [],
+        },
+      },
+    };
+    const read = (expression: string) => new Function("window", `return ${expression}`)(win);
+    const result = { type: "dom", name: '<button id="send">' };
+    expect(read(queryXPathExpression("foquery", xpath, null))).toEqual({
+      error: false,
+      results: [result],
+    });
+    expect(read(activeRequestExpression("foquery")).winner).toEqual(result);
+  });
+
+  test("snapshot availability hides disconnected remote targets and restores them on reconnect", () => {
+    const iframe = { isConnected: true };
+    const root = {
+      name: "Root",
+      children: [],
+      leafs: [],
+      xmlElement: { children: [] as unknown[] },
+    };
+    const ref = {
+      frameId: "card",
+      childXPath: "/*/Target",
+      leaf: true,
+      iframeParentNode: root,
+      iframeElement: new WeakRef(iframe),
+      unavailable: true,
+    };
+    root.xmlElement.children.push({ tagName: "Target", foQueryRemoteFrameRef: ref });
+    const win = { foquery: { root, history: () => [] } };
+    const tree = () => new Function("window", `return ${serializeTreeExpression("foquery")}`)(win);
+    expect(tree().children).toHaveLength(0);
+    ref.unavailable = false;
+    expect(tree().children).toHaveLength(1);
+    iframe.isConnected = false;
+    expect(tree().children).toHaveLength(0);
   });
 
   test("focusing and polling diagnostics never replay application focus events", () => {
@@ -133,6 +185,7 @@ test.describe("devtools expressions", () => {
     const win: Record<string, unknown> = {
       foquery: {
         root,
+        history: () => [],
         requestFocus: (xpath: string) => {
           requested.push(xpath);
           return { status: 1, diagnostics: undefined };

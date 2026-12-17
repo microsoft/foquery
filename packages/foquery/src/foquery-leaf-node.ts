@@ -56,7 +56,7 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
     }
 
     const oldXmlElements = this.leaf.xmlElements;
-    const newXmlElements = new Map<string, Types.XmlElement>();
+    const newXmlElements = new Map<string, Types.FoQueryXmlElement>();
 
     for (const name of names) {
       const existing = oldXmlElements.get(name);
@@ -72,7 +72,7 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
 
     oldXmlElements.forEach((xmlElement) => {
       xmlElement.remove();
-      delete (xmlElement as Types.XmlElement).foQueryLeafNode;
+      delete (xmlElement as Types.FoQueryXmlElement).foQueryLeafNode;
     });
 
     this.leaf.names = names;
@@ -91,8 +91,8 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
     );
   }
 
-  #createXmlElement(name: string): Types.XmlElement {
-    const xmlElement: Types.XmlElement = this.#root.xmlDoc.createElement(name);
+  #createXmlElement(name: string): Types.FoQueryXmlElement {
+    const xmlElement: Types.FoQueryXmlElement = this.#root.xmlDoc.createElement(name);
     xmlElement.setAttribute("type", "leaf");
     if (this.leaf.lastFocused !== undefined) {
       xmlElement.setAttribute("lastFocused", this.leaf.lastFocused.toString());
@@ -103,20 +103,21 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
 
   /** @internal Called by FoQueryParentNode/FoQueryRootNode.appendLeaf() */
   _attach(parent: Types.ParentNode, element: HTMLElement): void {
-    if (this.#attached) return;
     if (parent.xmlElement.ownerDocument !== this.#root.xmlDoc) {
       throw new Error("Cannot attach a leaf to another FoQuery root");
     }
+    if (this.#attached) return;
     this.#attached = true;
 
     this.#parent = parent;
     this.#element = new WeakRef(element);
 
-    element.addEventListener("focusin", this.onFocusIn, true);
+    const bindings = ownership(this.#root);
+    element.addEventListener("focusin", this.onFocusIn, { capture: true, signal: bindings.signal });
 
     this.leaf.parent = parent;
     parent.leafs.add(this.leaf);
-    this.#unbind = ownership(this.#root).bindElement(element, parent);
+    this.#unbind = bindings.bindElement(element, parent);
 
     for (const name of this.leaf.names) {
       const xmlElement = this.#createXmlElement(name);
@@ -147,7 +148,7 @@ export class FoQueryLeafNode implements Types.FoQueryLeafNode {
 
     this.leaf.xmlElements.forEach((xmlElement) => {
       xmlElement.remove();
-      delete (xmlElement as Types.XmlElement).foQueryLeafNode;
+      delete (xmlElement as Types.FoQueryXmlElement).foQueryLeafNode;
     });
     this.leaf.xmlElements.clear();
 
@@ -173,7 +174,7 @@ export function recordLeafFocus(
   attaching = false,
 ): void {
   const element = leaf.element;
-  if (!element) return;
+  if (!element || element.ownerDocument !== root.window.document) return;
   const target = focusedElementWithin(element) ?? element;
   const alreadyRecorded = attaching && leaf.parent?.lastFocusedElement?.deref() === target;
   recordFocus(leaf, target);

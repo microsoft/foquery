@@ -107,6 +107,47 @@ describe("FoQueryDOMRoot", () => {
     container.remove();
   });
 
+  it("cleans up a registration that triggers disposal during focus", async () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const button = container.appendChild(document.createElement("button"));
+    const root = new FoQueryDOMRoot(container);
+    try {
+      button.addEventListener("focus", () => root.dispose(), { once: true });
+      const request = root.requestFocus("//New", { timeout: 500 });
+      const leaf = root.appendLeaf(button, ["New"]);
+      await request.promise;
+
+      expect(document.activeElement).toBe(button);
+      expect(root.query("//New")).toHaveLength(0);
+      expect(leaf.leaf.parent).toBeUndefined();
+      expect(button.hasAttribute("data-foquery-leaf")).toBe(false);
+    } finally {
+      root.dispose();
+      container.remove();
+    }
+  });
+
+  it.each([false, true])(
+    "resolves pending focus using initial region history (nested: %s)",
+    async (nested) => {
+      const container = document.body.appendChild(document.createElement("div"));
+      const section = container.appendChild(document.createElement("section"));
+      const button = section.appendChild(document.createElement("button"));
+      const root = new FoQueryDOMRoot(container);
+      try {
+        const owner = nested ? root.appendParent(container, "Outer") : root;
+        button.focus();
+        const request = root.requestFocus("//Panel", { timeout: 500 });
+        owner.appendParent(section, "Panel", "history(.)[1]");
+        expect(await request.promise).toBe(RequestStatus.Succeeded);
+        expect(root.history("//Panel")).toEqual([button]);
+      } finally {
+        root.dispose();
+        container.remove();
+      }
+    },
+  );
+
   it("disposes live and just-removed bindings without touching a nested root", () => {
     const container = document.createElement("div");
     const section = document.createElement("section");
@@ -279,6 +320,29 @@ describe("FoQueryDOMRoot", () => {
       expect(old.leaf.parent).toBeUndefined();
       expect(second.query("./New/NewItem")).toHaveLength(1);
       expect(button.getAttribute("data-foquery-leaf")).toBe("NewItem");
+    } finally {
+      first.dispose();
+      second.dispose();
+      from.remove();
+      to.remove();
+    }
+  });
+
+  it("releases every old registration on a cross-root move before observers run", () => {
+    const from = document.body.appendChild(document.createElement("div"));
+    const to = document.body.appendChild(document.createElement("div"));
+    const button = from.appendChild(document.createElement("button"));
+    const first = new FoQueryDOMRoot(from);
+    const second = new FoQueryDOMRoot(to);
+    try {
+      first.appendLeaf(button, ["A"]);
+      first.appendLeaf(button, ["B"]);
+      to.append(button);
+      second.appendLeaf(button, ["C"]);
+
+      expect(first.query("./*")).toHaveLength(0);
+      expect(second.query("./C")).toHaveLength(1);
+      expect(button.getAttribute("data-foquery-leaf")).toBe("C");
     } finally {
       first.dispose();
       second.dispose();

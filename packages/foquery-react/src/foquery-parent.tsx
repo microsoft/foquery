@@ -16,7 +16,7 @@ export interface FoQueryParentProps extends Types.HistoryOptions {
   name: string;
   elementRef?: React.RefObject<Element | null>;
   focus?: string;
-  arbiter?: (candidates: Types.XmlElement[]) => Types.XmlElement;
+  arbiter?: (candidates: Types.FoQueryXmlElement[]) => Types.FoQueryXmlElement;
   children?: React.ReactNode;
 }
 
@@ -65,15 +65,6 @@ export function FoQueryParent({
     };
   }, [coreNode, parentContext]);
 
-  // Update mutable properties in a layout effect (commit phase), not during render.
-  useLayoutEffect(() => {
-    if (!coreNode) return;
-
-    coreNode.node.historyLimit = historyLimit;
-    coreNode.node.allowHistoryDuplicates = allowHistoryDuplicates;
-    updateMatchingOptions(coreNode, name, focus, arbiter, parentContext);
-  }, [coreNode, name, focus, arbiter, parentContext, historyLimit, allowHistoryDuplicates]);
-
   const contextProps = useMemo<FoQueryContextProps | undefined>(() => {
     if (!coreNode || !parentContext) return undefined;
 
@@ -93,6 +84,17 @@ export function FoQueryParent({
 
   return (
     <FoQueryContext.Provider value={contextProps}>
+      {coreNode && (
+        <MatchingOptions
+          coreNode={coreNode}
+          context={parentContext}
+          name={name}
+          focus={focus}
+          arbiter={arbiter}
+          historyLimit={historyLimit}
+          allowHistoryDuplicates={allowHistoryDuplicates}
+        />
+      )}
       {supportsFragmentRefs ? (
         <React.Fragment ref={coreNode && !elementRef ? fragmentRef : undefined}>
           {children}
@@ -109,6 +111,25 @@ export function FoQueryParent({
       )}
     </FoQueryContext.Provider>
   );
+}
+
+// Commit before the following siblings attach their refs, including on React 17.
+// A leaf registration can immediately resolve a pending request.
+function MatchingOptions({
+  coreNode,
+  context,
+  name,
+  focus,
+  arbiter,
+  historyLimit,
+  allowHistoryDuplicates,
+}: FoQueryParentProps & { coreNode: FoQueryParentNode; context?: FoQueryContextProps }) {
+  useLayoutEffect(() => {
+    coreNode.node.historyLimit = historyLimit;
+    coreNode.node.allowHistoryDuplicates = allowHistoryDuplicates;
+    updateMatchingOptions(coreNode, name, focus, arbiter, context);
+  }, [coreNode, name, focus, arbiter, context, historyLimit, allowHistoryDuplicates]);
+  return null;
 }
 
 // On older React, only direct host children expose a DOM ref. Keep each merged
@@ -144,7 +165,7 @@ export function updateMatchingOptions(
   coreNode: FoQueryParentNode,
   name: string,
   focus: string | undefined,
-  arbiter: ((candidates: Types.XmlElement[]) => Types.XmlElement) | undefined,
+  arbiter: ((candidates: Types.FoQueryXmlElement[]) => Types.FoQueryXmlElement) | undefined,
   context: FoQueryContextProps | undefined,
 ): void {
   const { node } = coreNode;

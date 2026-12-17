@@ -13,7 +13,7 @@ export interface FoQueryContextProps {
   getParentForElement: (target: EventTarget | null) => Types.ParentNode | undefined;
   appendParent: (child: FoQueryParentNode) => void;
   appendLeaf: (leaf: FoQueryLeafNode, element: HTMLElement) => void;
-  query: (xpath: string) => Types.XmlElement[];
+  query: (xpath: string) => Types.FoQueryXmlElement[];
   requestFocus: (xpath: string, options?: Types.RequestFocusOptions) => Types.Request;
   subscribe: (
     callback: (parentOrLeaf: Types.ParentNode | Types.LeafNode, removed?: boolean) => void,

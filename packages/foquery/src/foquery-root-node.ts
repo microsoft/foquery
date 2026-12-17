@@ -23,7 +23,7 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
     win: Window & typeof globalThis,
     rootName: string = "Root",
     options?: Types.HistoryOptions & {
-      arbiter?: (candidates: Types.XmlElement[]) => Types.XmlElement;
+      arbiter?: (candidates: Types.FoQueryXmlElement[]) => Types.FoQueryXmlElement;
       /** Only used by the development export. */
       devtools?: boolean | string;
     },
@@ -94,7 +94,7 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
     leaf._attach(this.root, element);
   }
 
-  public query(xpath: string): Types.XmlElement[] {
+  public query(xpath: string): Types.FoQueryXmlElement[] {
     // Same context as requestFocus(), so relative XPaths match the same nodes in both.
     return evaluateXPath(this.root.xmlDoc, this.root.xmlElement, xpath);
   }

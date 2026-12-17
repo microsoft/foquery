@@ -5,6 +5,7 @@
 import * as Types from "./types.js";
 import {
   connectChildFrame,
+  createFrameId,
   FOQUERY_FRAME_MESSAGE_SOURCE,
   FOQUERY_FRAME_MESSAGE_VERSION,
   FoQueryIFrameParentNode,
@@ -15,8 +16,7 @@ import {
 
 export const FOQUERY_IFRAME_DEVTOOLS_METADATA_KEY = "__FOQUERY_IFRAME_DEVTOOLS_METADATA__";
 
-type DevtoolsFrameMessageType =
-  "devtools-highlight" | "devtools-clear-highlight" | "devtools-inspect";
+type DevtoolsFrameMessageType = "devtools-highlight" | "devtools-clear-highlight";
 
 interface DevtoolsFrameMessage {
   source: typeof FOQUERY_FRAME_MESSAGE_SOURCE;
@@ -35,14 +35,22 @@ interface SerializedDevtoolsActiveElement {
 
 interface DevtoolsSerializedFoQueryNode extends SerializedFoQueryNode {
   devtoolsActiveElement?: SerializedDevtoolsActiveElement;
-  children?: DevtoolsSerializedFoQueryNode[];
+  devtoolsFrameKey?: string;
 }
 
 interface DevtoolsRemoteMetadata {
   activeElement?: SerializedDevtoolsActiveElement;
+  frameKey?: string;
 }
 
-interface DevtoolsXmlElement extends Types.XmlElement {
+interface DevtoolsFrameWindow extends Window {
+  __FOQUERY_DEVTOOLS_FRAMES_V2__?: Map<
+    string,
+    (xpath: string) => Types.FoQueryXmlElement | undefined
+  >;
+}
+
+interface DevtoolsXmlElement extends Types.FoQueryXmlElement {
   [FOQUERY_IFRAME_DEVTOOLS_METADATA_KEY]?: DevtoolsRemoteMetadata;
 }
 
@@ -56,10 +64,21 @@ export function connectFoQueryChildFrameDevtools(
 ): FoQueryChildFrameConnection {
   installFoQueryIFrameDevtools();
 
+  // DevTools selects an evaluation context by URL. Verify the actual connection too:
+  // siblings can load the same URL and even share the same explicit frameId.
+  const win: DevtoolsFrameWindow = rootNode.root.window;
+  const frameKey = createFrameId();
   let highlight: { xpath: string; clear: () => void } | undefined;
-  return connectChildFrame(rootNode, options, {
-    serializeTree: serializeFoQueryDevtoolsTree,
+  const connection = connectChildFrame(rootNode, options, {
+    onSerializeElement: (xmlElement, snapshot: DevtoolsSerializedFoQueryNode) => {
+      if (snapshot.type !== "leaf" || snapshot.unavailable) return;
+      snapshot.devtoolsFrameKey = frameKey;
+      snapshot.devtoolsActiveElement = getSerializedActiveElement(xmlElement);
+    },
     onDispose: () => {
+      const frames = win.__FOQUERY_DEVTOOLS_FRAMES_V2__;
+      frames?.delete(frameKey);
+      if (frames?.size === 0) delete win.__FOQUERY_DEVTOOLS_FRAMES_V2__;
       highlight?.clear();
       highlight = undefined;
     },
@@ -75,39 +94,23 @@ export function connectFoQueryChildFrameDevtools(
       ) {
         highlight.clear();
         highlight = undefined;
-      } else if (message.type === "devtools-inspect") {
-        inspectDevtoolsTarget(rootNode, message.xpath);
       }
     },
   });
-}
 
-function serializeFoQueryDevtoolsTree(xmlElement: Types.XmlElement): DevtoolsSerializedFoQueryNode {
-  const type = xmlElement.getAttribute("type") === "leaf" ? "leaf" : "parent";
-  const lastFocusedAttr = xmlElement.getAttribute("lastFocused");
-  const lastFocused = lastFocusedAttr === null ? undefined : Number(lastFocusedAttr);
-  const activeElement = getSerializedActiveElement(xmlElement);
-
-  return {
-    type,
-    name: xmlElement.tagName,
-    lastFocused: Number.isFinite(lastFocused) ? lastFocused : undefined,
-    devtoolsActiveElement: activeElement,
-    iframe: xmlElement.getAttribute("foquery-iframe") === "true",
-    children: Array.from(xmlElement.children).map((child) =>
-      serializeFoQueryDevtoolsTree(child as Types.XmlElement),
-    ),
-  };
+  const frames = (win.__FOQUERY_DEVTOOLS_FRAMES_V2__ ??= new Map());
+  frames.set(frameKey, (xpath: string) => rootNode.query(xpath)[0]);
+  return connection;
 }
 
 function getSerializedActiveElement(
-  xmlElement: Types.XmlElement,
+  xmlElement: Types.FoQueryXmlElement,
 ): SerializedDevtoolsActiveElement | undefined {
   const remoteRef = xmlElement.foQueryRemoteFrameRef;
   const remoteActiveElement = getDevtoolsRemoteMetadata(xmlElement)?.activeElement;
   if (remoteActiveElement && remoteRef) {
     const iframe = remoteRef.iframeElement.deref();
-    if (iframe?.ownerDocument.activeElement === iframe) return remoteActiveElement;
+    if (iframe && iframe.ownerDocument.activeElement === iframe) return remoteActiveElement;
   }
 
   const leafElement = xmlElement.foQueryLeafNode?.element;
@@ -128,19 +131,20 @@ function serializeActiveElement(element: HTMLElement): SerializedDevtoolsActiveE
 }
 
 function storeRemoteNodeDevtoolsMetadata(
-  xmlElement: Types.XmlElement,
+  xmlElement: Types.FoQueryXmlElement,
   snapshot: DevtoolsSerializedFoQueryNode,
 ): void {
   const devtoolsXmlElement = xmlElement as DevtoolsXmlElement;
-  if (snapshot.devtoolsActiveElement) {
+  if (snapshot.devtoolsActiveElement || snapshot.devtoolsFrameKey) {
     devtoolsXmlElement[FOQUERY_IFRAME_DEVTOOLS_METADATA_KEY] = {
       activeElement: snapshot.devtoolsActiveElement,
+      frameKey: snapshot.devtoolsFrameKey,
     };
   }
 }
 
 function getDevtoolsRemoteMetadata(
-  xmlElement: Types.XmlElement,
+  xmlElement: Types.FoQueryXmlElement,
 ): DevtoolsRemoteMetadata | undefined {
   return (xmlElement as DevtoolsXmlElement)[FOQUERY_IFRAME_DEVTOOLS_METADATA_KEY];
 }
@@ -174,21 +178,6 @@ function highlightDevtoolsTarget(
   return () => effect.cancel();
 }
 
-function inspectDevtoolsTarget(rootNode: Types.FoQueryRootNode, xpath: string): void {
-  const target = rootNode.query(xpath)[0];
-  if (!target) return;
-
-  const remoteRef = target.foQueryRemoteFrameRef;
-  if (remoteRef && postDevtoolsMessageToRemoteFrame(remoteRef, "devtools-inspect")) return;
-
-  const element = getLocalDevtoolsTarget(target);
-  if (!element) return;
-
-  const inspect = (rootNode.root.window as unknown as { inspect?: (element: Element) => void })
-    .inspect;
-  inspect?.(element);
-}
-
 function postDevtoolsMessageToRemoteFrame(
   remoteRef: Types.RemoteFrameRef,
   type: DevtoolsFrameMessageType,
@@ -210,7 +199,7 @@ function postDevtoolsMessageToRemoteFrame(
   return true;
 }
 
-function getLocalDevtoolsTarget(xmlElement: Types.XmlElement): HTMLElement | undefined {
+function getLocalDevtoolsTarget(xmlElement: Types.FoQueryXmlElement): HTMLElement | undefined {
   if (xmlElement.foQueryLeafNode) {
     return xmlElement.foQueryLeafNode.element;
   }

@@ -8,7 +8,7 @@ import { hasFocusWithin, recordLeafFocus } from "./foquery-leaf-node.js";
 import { compareFocusRecency, getFocusOrder, recordFocus } from "./focus-history.js";
 import { ownership } from "./dom-ownership.js";
 import { generateXPathSimplifications } from "./xpath-utils.js";
-import { evaluateXPath } from "./xpath-eval.js";
+import { evaluateRequestXPath } from "./xpath-eval.js";
 import { reportError } from "./report-error.js";
 import type { createFrameDelegation } from "./iframe-delegation.js";
 
@@ -98,7 +98,7 @@ export class FoQueryRequest implements Types.Request {
   #coordinator: AppFocusCoordinator | undefined;
   #resolve: ((status: Types.RequestStatus, cancelReason?: Types.CancelReason) => void) | undefined;
   #focusSources = new Map<
-    Types.XmlElement,
+    Types.FoQueryXmlElement,
     Types.LeafNode | Types.ParentNode | Types.RemoteFrameRef
   >();
   #simplifications: string[][] | undefined;
@@ -110,8 +110,10 @@ export class FoQueryRequest implements Types.Request {
   #markOwnFocus: (() => void) | undefined;
   #clearOwnFocus: (() => void) | undefined;
   #hasPendingStringFocus = false;
+  #waitingForConnection = false;
+  #historyOwners = new WeakMap<Element, Types.ParentNode>();
   #pollTimerId: ReturnType<typeof setInterval> | undefined;
-  #pollFallbacks: Types.XmlElement[] | undefined;
+  #pollFallbacks: Types.FoQueryXmlElement[] | undefined;
   #inCallback = false;
   #rematchTimer: ReturnType<typeof setTimeout> | undefined;
   #focusOptions: FocusOptions | undefined;
@@ -235,6 +237,19 @@ export class FoQueryRequest implements Types.Request {
   }
 
   #cleanup(): void {
+    ownership(this._root).historyListeners.delete(this.#historyChanged);
+    // The DevTools bridge can retain a completed request until the next request.
+    const diagnostics = this.diagnostics;
+    if (diagnostics && this.#usesHistory(diagnostics.candidates)) {
+      const matches = weakResults(diagnostics.matchedElements);
+      const candidates = weakResults(diagnostics.candidates);
+      const winner = diagnostics.winner && new WeakRef(diagnostics.winner);
+      Object.defineProperties(diagnostics, {
+        matchedElements: { get: matches },
+        candidates: { get: candidates },
+        winner: { get: () => winner?.deref() },
+      });
+    }
     this.#focusSources.clear();
     this.#unsubscribe?.();
     this.#unsubscribe = undefined;
@@ -258,12 +273,18 @@ export class FoQueryRequest implements Types.Request {
     this.#coordinator?.complete(this);
   }
 
-  #query(xpath: string, contextNode: Types.ParentNode): Types.XmlElement[] {
-    // Keep polling registered targets that can mount without another tree notification.
-    return evaluateXPath(this._root.xmlDoc, contextNode.xmlElement, xpath, true);
+  #query(xpath: string, contextNode: Types.ParentNode): Types.FoQueryXmlElement[] {
+    if (/^\s*history\s*\(/.test(xpath)) {
+      ownership(this._root).historyListeners.add(this.#historyChanged);
+    }
+    return evaluateRequestXPath(this._root.xmlDoc, contextNode.xmlElement, xpath, () => {
+      this.#waitingForConnection = true;
+    });
   }
 
-  #matchPath(): void {
+  #historyChanged = () => this.#matchPath();
+
+  #matchPath(polling = false): void {
     // Cleanup runs asynchronously after resolution; ignore tree changes in between.
     if (!this.#resolve) return;
 
@@ -279,13 +300,13 @@ export class FoQueryRequest implements Types.Request {
     this.#focusSources.clear();
     this.#pollFallbacks = undefined;
 
+    this.#waitingForConnection = false;
     const matchedElements = this.#query(this.xpath, this.#contextNode);
     this.#hasPendingStringFocus = false;
     const candidates = this.#collectCandidates(matchedElements);
 
-    this.#sortByLastFocused(candidates);
-
     const winner = this.#arbitrate(this._root, candidates);
+    this.#delegation?.reconcile(winner?.foQueryRemoteFrameRef);
 
     if (!this.diagnostics) {
       this.diagnostics = {
@@ -308,17 +329,22 @@ export class FoQueryRequest implements Types.Request {
     if (winner) {
       clearTimeout(this.#pendingProgressiveFlushTimerId);
       this.#pendingProgressiveFlushTimerId = undefined;
-      if (!this.#focusCandidate(winner)) this.#startPolling();
+      if (!polling && !this.#focusCandidate(winner)) this.#startPolling();
       return;
     }
 
     this.#stopPolling();
+    if (this.#waitingForConnection) {
+      // A registered element can reconnect without a tree notification.
+      this.#rematchTimer ??= setTimeout(() => this.#matchPath(), CHECK_INTERVAL);
+    }
 
     // No full match, no timeout — resolve NoCandidates if we had matched elements
     // BUT only if no matched parent has a string focus that could produce candidates later
     if (
       matchedElements.length > 0 &&
       candidates.length === 0 &&
+      !this.#waitingForConnection &&
       !this.#hasPendingStringFocus &&
       this.#timeoutId === undefined
     ) {
@@ -347,7 +373,7 @@ export class FoQueryRequest implements Types.Request {
         const results =
           xpath === this.xpath
             ? this.diagnostics.matchedElements
-            : this.#query(xpath, this.#contextNode);
+            : evaluateRequestXPath(this._root.xmlDoc, this.#contextNode.xmlElement, xpath);
         if (results.length) {
           bestDepth = depth;
           bestXpath = xpath;
@@ -382,26 +408,29 @@ export class FoQueryRequest implements Types.Request {
     }
   }
 
-  #sortByLastFocused(candidates: Types.XmlElement[]): void {
-    // History already carries an explicit visit order, not the owners' recency.
-    if (candidates.some((element) => element.ownerDocument !== this._root.xmlDoc)) return;
+  #usesHistory(elements: Types.FoQueryXmlElement[]): boolean {
+    return elements.some((element) => element.ownerDocument !== this._root.xmlDoc);
+  }
+
+  #sortByLastFocused(candidates: Types.FoQueryXmlElement[]): void {
     candidates.sort((a, b) =>
       compareFocusRecency(this.#focusSources.get(b)!, this.#focusSources.get(a)!),
     );
   }
 
   #collectCandidates(
-    elements: Types.XmlElement[],
+    elements: Types.FoQueryXmlElement[],
     fallbackParent?: Types.ParentNode,
     visitedParents: Set<Types.ParentNode> = new Set(),
-  ): Types.XmlElement[] {
-    const candidates: Types.XmlElement[] = [];
+  ): Types.FoQueryXmlElement[] {
+    const candidates: Types.FoQueryXmlElement[] = [];
 
     for (const xmlElement of elements) {
       if (xmlElement.ownerDocument !== this._root.xmlDoc) {
         const owner = ownership(this._root).find(xmlElement);
         if (owner && typeof (xmlElement as HTMLElement).focus === "function") {
-          this.#focusSources.set(xmlElement, owner);
+          this.#historyOwners.set(xmlElement, owner);
+          this.#focusSources.set(xmlElement, fallbackParent ?? owner);
           candidates.push(xmlElement);
         }
         continue;
@@ -444,8 +473,6 @@ export class FoQueryRequest implements Types.Request {
           // String focus didn't match yet — children may mount later
           this.#hasPendingStringFocus = true;
         } else {
-          this.#sortByLastFocused(subCandidates);
-
           if (subCandidates.length > 1 && parentNode.arbiter) {
             candidates.push(this.#arbitrate(parentNode, subCandidates));
           } else {
@@ -457,11 +484,13 @@ export class FoQueryRequest implements Types.Request {
       }
     }
 
+    // Keep each history expression's explicit order, but rank sibling groups.
+    if (!this.#usesHistory(elements)) this.#sortByLastFocused(candidates);
     return candidates;
   }
 
   /** Returns true when focus succeeded or was handed off to a frame. */
-  #focusCandidate(xmlElement: Types.XmlElement, polling = false): boolean {
+  #focusCandidate(xmlElement: Types.FoQueryXmlElement, polling = false): boolean {
     const remote = xmlElement.foQueryRemoteFrameRef;
     const leaf = xmlElement.foQueryLeafNode;
     let ready: boolean;
@@ -469,11 +498,11 @@ export class FoQueryRequest implements Types.Request {
       ready = this.#focusHistoryTarget(xmlElement as HTMLElement);
     } else if (remote) {
       const frame = remote.iframeElement.deref();
-      if (!frame) return false;
+      if (!frame?.isConnected) return false;
       ready = this.#passesAllChecks(remote.iframeParentNode, frame);
     } else if (leaf) {
       const el = leaf.element;
-      if (!el) return false;
+      if (!el?.isConnected || el.ownerDocument !== this._root.window.document) return false;
       const previousFocus = getFocusOrder(leaf);
       ready = this.#passesAllChecks(leaf, el) && this.#tryFocusLeaf(leaf, el);
       // Background documents can update activeElement without delivering focusin.
@@ -513,7 +542,7 @@ export class FoQueryRequest implements Types.Request {
   #focusHistoryTarget(el: HTMLElement): boolean {
     const bindings = ownership(this._root);
     const owner = bindings.find(el);
-    if (!el.isConnected || !owner || owner !== this.#focusSources.get(el)) return false;
+    if (!el.isConnected || !owner || owner !== this.#historyOwners.get(el)) return false;
     // Honor registered checks and focus overrides, but restore a focused descendant itself.
     let leaf: Types.LeafNode | undefined;
     for (const candidate of owner.leafs) {
@@ -553,7 +582,10 @@ export class FoQueryRequest implements Types.Request {
     return this.#callUserCallback(cb, false, () => cb(el));
   }
 
-  #arbitrate(parent: Types.ParentNode, candidates: Types.XmlElement[]): Types.XmlElement {
+  #arbitrate(
+    parent: Types.ParentNode,
+    candidates: Types.FoQueryXmlElement[],
+  ): Types.FoQueryXmlElement {
     const arbiter = parent.arbiter;
     if (!arbiter || candidates.length < 2) return candidates[0];
     // Keep the original ranking for polling even if the arbiter sorts or splices its input.
@@ -586,7 +618,8 @@ export class FoQueryRequest implements Types.Request {
 
   /** Failed focus attempts are retried like failing checks. */
   #tryFocusLeaf(leaf: Types.LeafNode | undefined, el: HTMLElement): boolean {
-    if (!this.#resolve) return false;
+    if (!this.#resolve || !el.isConnected || el.ownerDocument !== this._root.window.document)
+      return false;
     try {
       if (leaf?.focus) {
         // Mark own focus before the callback so that any .focus() call inside
@@ -631,10 +664,17 @@ export class FoQueryRequest implements Types.Request {
         return;
       }
 
-      // Poll all current candidates, the winner (the arbiter's choice) first.
+      if (this.#rematchTimer !== undefined) return;
+      // Even a still-connected visit can change position when an earlier visit disappears.
+      if (
+        this.#waitingForConnection ||
+        ownership(this._root).historyListeners.has(this.#historyChanged)
+      ) {
+        this.#matchPath(true);
+      }
       const { winner, candidates } = this.diagnostics;
-      if (this.#rematchTimer !== undefined || !winner) return;
-      if (this.#focusCandidate(winner, true) || candidates.length < 2) return;
+      if (!winner || !this.#resolve || this.#rematchTimer !== undefined) return;
+      if (this.#focusCandidate(winner, true)) return;
       if (!this.#resolve || this.#rematchTimer !== undefined) return;
       // Preserve every XPath match in diagnostics, but try each endpoint only once per
       // tick. Aliases and converging parent focus paths can resolve to the same leaf.
@@ -657,7 +697,7 @@ export class FoQueryRequest implements Types.Request {
   // Keyed by names so that leaves re-created by tree mutations aren't reported again.
   #pendingCheckKeys = new Set<string>();
 
-  #recordPendingCheck(xmlEl: Types.XmlElement): void {
+  #recordPendingCheck(xmlEl: Types.FoQueryXmlElement): void {
     const leaf = xmlEl.foQueryLeafNode;
     const remote = xmlEl.foQueryRemoteFrameRef;
     const key = remote
@@ -679,6 +719,11 @@ export class FoQueryRequest implements Types.Request {
       this.#pollTimerId = undefined;
     }
   }
+}
+
+function weakResults(elements: Types.FoQueryXmlElement[]) {
+  const refs = elements.map((element) => new WeakRef(element));
+  return () => refs.flatMap((ref) => ref.deref() ?? []);
 }
 
 function findRoot(node: Types.ParentNode): Types.RootNode {

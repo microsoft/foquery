@@ -26,10 +26,19 @@ export function evaluateXPath(
   xmlDoc: Document,
   contextNode: Node,
   xpath: string,
-  includeDetached = false,
-): Types.XmlElement[] {
+): Types.FoQueryXmlElement[] {
+  return evaluateRequestXPath(xmlDoc, contextNode, xpath);
+}
+
+export function evaluateRequestXPath(
+  xmlDoc: Document,
+  contextNode: Node,
+  xpath: string,
+  unavailable?: () => void,
+): Types.FoQueryXmlElement[] {
+  if (contextNode.getRootNode() !== xmlDoc) return [];
   const history = parseHistoryExpression(xpath);
-  if (!history) return evaluateNative(xmlDoc, contextNode, xpath, includeDetached);
+  if (!history) return evaluateNative(xmlDoc, contextNode, xpath, unavailable);
   const root = rootForDocument(xmlDoc);
   if (!root) return [];
   const { selector, includeChildren, descending, limit, index } = history;
@@ -42,8 +51,9 @@ function evaluateNative(
   xmlDoc: Document,
   contextNode: Node,
   xpath: string,
-  includeDetached = false,
-): Types.XmlElement[] {
+  unavailable?: () => void,
+): Types.FoQueryXmlElement[] {
+  const root = rootForDocument(xmlDoc);
   try {
     const result = xmlDoc.evaluate(
       xpath,
@@ -53,15 +63,23 @@ function evaluateNative(
       null,
     );
 
-    const elements: Types.XmlElement[] = [];
+    const elements: Types.FoQueryXmlElement[] = [];
 
     for (let i = 0; i < result.snapshotLength; i++) {
-      const node = result.snapshotItem(i) as Types.XmlElement | null;
+      const node = result.snapshotItem(i) as Types.FoQueryXmlElement | null;
       if (node?.nodeType !== 1) continue;
       if (node.foQueryLeafNode || node.foQueryRemoteFrameRef) {
         const target =
           node.foQueryLeafNode?.element ?? node.foQueryRemoteFrameRef?.iframeElement.deref();
-        if (!target || (!includeDetached && !target.isConnected)) continue;
+        if (!target) continue;
+        if (
+          !target.isConnected ||
+          (root && target.ownerDocument !== root.window.document) ||
+          node.foQueryRemoteFrameRef?.unavailable
+        ) {
+          unavailable?.();
+          continue;
+        }
       }
       elements.push(node);
     }

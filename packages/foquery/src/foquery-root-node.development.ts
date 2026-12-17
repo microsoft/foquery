@@ -13,7 +13,7 @@ export class FoQueryRootNode extends BaseFoQueryRootNode {
     win: Window & typeof globalThis,
     rootName: string = "Root",
     options?: Types.HistoryOptions & {
-      arbiter?: (candidates: Types.XmlElement[]) => Types.XmlElement;
+      arbiter?: (candidates: Types.FoQueryXmlElement[]) => Types.FoQueryXmlElement;
       devtools?: FoQueryDevtoolsOption;
     },
   ) {

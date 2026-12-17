@@ -26,7 +26,7 @@ const leaf = new FoQueryLeafNode(["SelectedItem"], rootNode.root);
 header.appendLeaf(leaf, document.getElementById("btn")!);
 
 // Query
-const [item] = rootNode.query("//header/SelectedItem"); // Types.XmlElement[]
+const [item] = rootNode.query("//header/SelectedItem"); // Types.FoQueryXmlElement[]
 const button = item?.foQueryLeafNode?.element; // HTMLElement | undefined
 
 // Focus
@@ -49,7 +49,9 @@ Create parents and leaves with the root they will be attached to. Attaching a no
 
 Leaf constructors and `rename()` accept readonly arrays (including `as const` tuples). Names are copied and deduplicated. Registering an already-focused element, including one inside a shadow root, sets `lastFocused` immediately.
 
-`rootNode.dispose()` cancels outstanding requests belonging to that root, including queued requests and requests made on its parents. Other roots in the same window are unaffected. Dispose any iframe connections separately.
+`rootNode.dispose()` stops region and leaf focus listeners and cancels outstanding requests belonging to that root, including queued requests and requests made on its parents. It doesn't remove registrations or clear history. Unbind regions and remove nodes when unmounting; dispose iframe connections separately. Other roots in the same window are unaffected.
+
+Requests can start before a parent mounts. They cannot focus its subtree while the parent is detached. A registered leaf must be connected to the root's host document before checks or custom focus callbacks run. A live alternative takes precedence over a detached registration; otherwise the request can wait for reconnection.
 
 Tree subscribers are isolated from each other: an exception thrown by one is reported via `window.reportError()` and doesn't stop the other subscribers or the tree change that triggered it. Re-registering a subscriber or check from its own callback doesn't invoke it twice in the same pass.
 
@@ -77,6 +79,8 @@ root.requestFocus("//Chat"); // use Chat's relative history expression
 `historyLimit` sets the number of entries **per parent** (default `30`, `0` disables storage). By default refocusing an element moves it to the front. Set `allowHistoryDuplicates: true` to retain each visit instead. Root settings supply defaults; individual parents can override them.
 
 Both roots and parents expose `history(xpath = ".", includeChildren = false, descending = true, limit = Infinity)`. The first argument selects parents relative to the caller. `includeChildren` includes all descendants. Results from overlapping selections are merged in visit order, newest first (`false` for oldest first), then limited. The result limit is independent of storage capacity.
+
+Progressive matching also works for history. For example, a pending `history(//Chat/Messages)[2]` can report `//Chat`, then `//Chat/Messages`, then `history(//Chat/Messages)` as partial matches. Only the full expression can move focus. If the chosen visit disappears while checks are pending, the request evaluates the position again. Normal user interaction still cancels a pending request. Completed diagnostics hold history targets weakly, so collected targets can disappear from a later diagnostic read.
 
 ### History expression limitations
 
@@ -122,7 +126,7 @@ message.appendParent(cardFrame);
 rootNode.requestFocus("//content/message/CardInIframe//Card/DefaultFocusable");
 ```
 
-The iframe node receives serialized child tree snapshots through `postMessage` and imports them under its XML element. Queries can return local `Types.XmlElement` objects and remote iframe-backed XML elements in the same result array.
+The iframe node receives serialized child tree snapshots through `postMessage` and imports them under its XML element. Queries can return local `Types.FoQueryXmlElement` objects and remote iframe-backed XML elements in the same result array.
 
 When `frameId` is omitted, the node adopts the frameId announced by the document loaded in its iframe (messages whose `source` is `iframe.contentWindow`), so several iframes work without coordinating ids. Generated default frameIds include a random part, so they don't repeat across child documents. If the iframe loads a document with a different frameId, the old snapshot is dropped and pending requests are re-delegated to the new document. With `verifySource: false` the sender can't be identified, so pass the same explicit `frameId` to both sides.
 
@@ -222,7 +226,7 @@ unregister(); // removes the check
 
 All type interfaces live in `types.ts`, imported via `import type { Types } from "foquery"`:
 
-- `Types.RootNode`, `Types.ParentNode`, `Types.LeafNode`, `Types.XmlElement`
+- `Types.RootNode`, `Types.ParentNode`, `Types.LeafNode`, `Types.FoQueryXmlElement`
 - `Types.Request`, `Types.RequestStatus`, `Types.RequestDiagnostics`, `Types.DiagnosticEvent`
 - `Types.CheckCallback`, `Types.CancelReason`, `Types.RequestFocusOptions`
 

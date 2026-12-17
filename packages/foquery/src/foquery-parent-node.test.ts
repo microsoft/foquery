@@ -32,6 +32,8 @@ describe("FoQueryParentNode", () => {
     expect(() => other.appendLeaf(leaf, button)).toThrow(/root/i);
     owner.appendParent(parent);
     parent.appendLeaf(leaf, button);
+    expect(() => other.appendParent(parent)).toThrow(/root/i);
+    expect(() => other.appendLeaf(leaf, button)).toThrow(/root/i);
     expect(owner.query("./Parent/Item")).toHaveLength(1);
     expect(other.query("./*")).toHaveLength(0);
   });

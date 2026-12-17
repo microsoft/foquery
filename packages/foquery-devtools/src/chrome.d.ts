@@ -27,11 +27,14 @@ declare namespace chrome {
 
       interface ExceptionInfo {
         readonly isException: boolean;
+        readonly isError?: boolean;
+        readonly description?: string;
         readonly value?: string;
       }
 
       function eval(
         expression: string,
+        options: { frameURL?: string },
         callback: (result: unknown, exceptionInfo?: ExceptionInfo) => void,
       ): void;
     }

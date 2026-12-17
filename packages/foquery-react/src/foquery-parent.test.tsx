@@ -13,6 +13,51 @@ import { useFoQuery } from "./use-foquery";
 import { RequestStatus } from "foquery";
 
 describe("FoQueryParent", () => {
+  it("preserves direct history across nested autofocus and follows replacement refs", () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const ref = React.createRef<HTMLDivElement>();
+    let ctx: FoQueryContextProps | undefined;
+    function App({ version }: { version: number }) {
+      ctx = React.useContext(FoQueryContext);
+      return (
+        <FoQueryParent name="Chat" historyLimit={1}>
+          <button>Composer</button>
+          {version > 0 && (
+            <FoQueryParent name="Messages" elementRef={ref}>
+              <div key={version} ref={ref}>
+                <input autoFocus />
+              </div>
+            </FoQueryParent>
+          )}
+        </FoQueryParent>
+      );
+    }
+    const render = (version: number) =>
+      flushSync(() =>
+        root.render(
+          <React.StrictMode>
+            <FoQueryProvider window={window}>
+              <App version={version} />
+            </FoQueryProvider>
+          </React.StrictMode>,
+        ),
+      );
+    try {
+      render(0);
+      const button = container.querySelector("button")!;
+      button.focus();
+      for (const version of [1, 2]) {
+        render(version);
+        expect(ctx!.history("//Chat")).toEqual([button]);
+        expect(ctx!.history("//Messages")).toEqual([ref.current!.firstChild]);
+      }
+    } finally {
+      root.unmount();
+      container.remove();
+    }
+  });
+
   it("preserves existing refs across renders and tracks initial focus", () => {
     const ref = React.createRef<HTMLDivElement>();
     const calls: (HTMLButtonElement | null)[] = [];
@@ -601,16 +646,17 @@ describe("FoQueryParent", () => {
   it("re-matches pending requests when the focus prop changes", async () => {
     let rootContext: FoQueryContextProps | undefined;
 
-    function Leaf() {
-      const ref = useFoQuery<HTMLButtonElement>(["Second"]);
-      return <button ref={ref}>second</button>;
+    function Leaf({ name }: { name: string }) {
+      const ref = useFoQuery<HTMLButtonElement>([name]);
+      return <button ref={ref}>{name}</button>;
     }
 
     function App({ focus }: { focus: string }) {
       rootContext = React.useContext(FoQueryContext);
       return (
         <FoQueryParent name="main" focus={focus}>
-          <Leaf />
+          <Leaf name="Second" />
+          {focus === "./Second" && <Leaf name="First" />}
         </FoQueryParent>
       );
     }
@@ -637,7 +683,7 @@ describe("FoQueryParent", () => {
       render("./Second");
 
       await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
-      expect(document.activeElement?.textContent).toBe("second");
+      expect(document.activeElement?.textContent).toBe("Second");
     } finally {
       request.cancel();
       root.unmount();

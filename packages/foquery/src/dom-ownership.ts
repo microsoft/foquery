@@ -29,12 +29,20 @@ class DomOwnership {
   #elements = new WeakMap<Node, Types.ParentNode[]>();
   #regions = new Set<{ parent: Types.ParentNode; contains: (target: Node) => boolean }>();
   #bindings = 0;
+  #listeners?: AbortController;
+  #pending?: WeakRef<Element>;
+  readonly historyListeners = new Set<() => void>();
+  #historyScheduled = false;
 
   #history = new WeakMap<Types.ParentNode, HistoryEntry[]>();
   #recorded = new WeakSet<Event>();
   #order = 0;
 
   constructor(readonly root: Types.RootNode) {}
+
+  get signal(): AbortSignal {
+    return (this.#listeners ??= new this.root.window.AbortController()).signal;
+  }
 
   #limit(parent: Types.ParentNode): number {
     const limit = parent.historyLimit ?? this.root.historyLimit ?? 30;
@@ -47,6 +55,7 @@ class DomOwnership {
       if (this.#recorded.has(event)) return;
       this.#recorded.add(event);
     }
+    if (this.#pending?.deref() === element) this.#pending = undefined;
     const limit = this.#limit(parent);
     if (!limit) {
       this.#history.delete(parent);
@@ -56,11 +65,24 @@ class DomOwnership {
     const repeats = parent.allowHistoryDuplicates ?? this.root.allowHistoryDuplicates;
     for (let i = entries.length - 1; i >= 0; i--) {
       const previous = entries[i].target.deref();
-      if (!previous?.isConnected || (!repeats && previous === element)) entries.splice(i, 1);
+      if (
+        !previous?.isConnected ||
+        (!repeats && previous === element) ||
+        (entries.length >= limit && parent.xmlElement.isConnected && this.find(previous) !== parent)
+      )
+        entries.splice(i, 1);
     }
     entries.unshift({ target: new WeakRef(element), order: ++this.#order });
     if (entries.length > limit) entries.length = limit;
     this.#history.set(parent, entries);
+    // Let interaction cancellation and the current focus attempt settle first.
+    if (this.historyListeners.size && !this.#historyScheduled) {
+      this.#historyScheduled = true;
+      this.root.window.queueMicrotask(() => {
+        this.#historyScheduled = false;
+        for (const listener of [...this.historyListeners]) listener();
+      });
+    }
   }
 
   history(
@@ -69,6 +91,7 @@ class DomOwnership {
     descending: boolean,
     limit: number,
   ): Element[] {
+    this.#commitFocus();
     const results: { element: Element; order: number }[] = [];
     for (const parent of parents) {
       // A Set also prevents double counting descendants matched by the selector itself.
@@ -117,11 +140,16 @@ class DomOwnership {
     const doc = this.root.window.document;
     if (this.#bindings++ === 0) doc.addEventListener("focusin", this.#onFocus, true);
     // React autoFocus may have fired before the binding's layout effect.
-    const active = doc.activeElement;
+    let active = doc.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
     if (
       active &&
       parent.lastFocusedElement?.deref() !== active &&
-      (typeof region === "function" ? region(active) : region.contains(active))
+      (parent.xmlElement.isConnected
+        ? this.find(active) === parent
+        : typeof region === "function"
+          ? region(active)
+          : region.contains(active))
     ) {
       recordFocus(parent, active);
       this.remember(parent, active);
@@ -131,15 +159,22 @@ class DomOwnership {
       if (!bound) return;
       bound = false;
       unbind();
-      if (--this.#bindings === 0) this.dispose();
+      if (--this.#bindings === 0) doc.removeEventListener("focusin", this.#onFocus, true);
     };
   }
 
   find(target: EventTarget | null): Types.ParentNode | undefined {
     if (!target || !("nodeType" in target)) return undefined;
     const node = target as Node;
+    if (node.ownerDocument !== this.root.window.document) return undefined;
     let owner: Types.ParentNode | undefined;
-    for (let current: Node | null = node; current && !owner; current = current.parentNode) {
+    const hosts: Node[] = [];
+    for (let current: Node | null = node; current; current = current.parentNode) {
+      if (current instanceof this.root.window.ShadowRoot) {
+        current = current.host;
+        hosts.push(current);
+      }
+      if (owner) continue;
       const entries = this.#elements.get(current);
       if (!entries) continue;
       for (const parent of entries) {
@@ -151,21 +186,42 @@ class DomOwnership {
     // A Fragment has no single element; an explicit ref can change without a parent render.
     for (const { parent, contains } of this.#regions) {
       if (owner && (owner === parent || !owner.xmlElement.contains(parent.xmlElement))) continue;
-      if (parent.xmlElement.getRootNode() === this.root.xmlDoc && contains(node)) owner = parent;
+      if (
+        parent.xmlElement.getRootNode() === this.root.xmlDoc &&
+        (contains(node) || hosts.some(contains))
+      )
+        owner = parent;
     }
     return owner;
   }
 
   #onFocus = (event: FocusEvent) => {
+    this.#commitFocus();
     const target = event.composedPath()[0] ?? event.target;
+    if (!(target instanceof this.root.window.Element)) return;
+    this.#recorded.add(event);
     const owner = this.find(target);
-    if (owner && target instanceof this.root.window.Element) {
-      recordFocus(owner, target);
-      this.remember(owner, target, event);
-    }
+    if (owner) recordFocus(owner, target);
+    // Autofocus can precede the new container ref. Resolve ownership before evicting
+    // anything, but still expose the visit synchronously to the next history read.
+    this.#pending = new WeakRef(target);
+    this.root.window.queueMicrotask(this.#commitFocus);
+  };
+
+  #commitFocus = () => {
+    const target = this.#pending?.deref();
+    this.#pending = undefined;
+    if (!target?.isConnected) return;
+    const owner = this.find(target);
+    if (!owner) return;
+    if (owner.lastFocusedElement?.deref() !== target) recordFocus(owner, target);
+    this.remember(owner, target);
   };
 
   dispose(): void {
+    this.#listeners?.abort();
+    this.#listeners = undefined;
+    this.#pending = undefined;
     this.root.window.document.removeEventListener("focusin", this.#onFocus, true);
   }
 }

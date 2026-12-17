@@ -159,6 +159,18 @@ export function removeLastPathStep(xpath: string): string {
 }
 
 export function generateXPathSimplifications(xpath: string): string[][] {
+  const history = parseHistoryExpression(xpath);
+  if (history) {
+    // Each branch progresses from the registered path to visits and finally
+    // the requested position. Never split commas or unions inside the call.
+    const prefix = [xpath];
+    if (history.index !== undefined) prefix.push(xpath.slice(0, xpath.lastIndexOf("[")).trimEnd());
+    return simplifyPaths(history.selector).map((chain) => [...prefix, ...chain]);
+  }
+  return simplifyPaths(xpath);
+}
+
+function simplifyPaths(xpath: string): string[][] {
   const expressions = splitXPathExpressions(xpath);
   const allSimplifications: string[][] = [];
 

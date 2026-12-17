@@ -3,8 +3,16 @@
  * Licensed under the MIT License.
  */
 import type { Types } from "foquery";
-import { FoQueryRootNode, FoQueryParentNode, FoQueryLeafNode } from "foquery";
-import { FoQueryDOMParent, FoQueryDOMLeaf, getCore, rootBindings } from "./foquery-dom-parent.js";
+import { FoQueryRootNode } from "foquery";
+import {
+  type FoQueryDOMParent,
+  type FoQueryDOMLeaf,
+  appendLeaf,
+  appendParent,
+  elementBindings,
+  getCore,
+  rootBindings,
+} from "./foquery-dom-parent.js";
 
 const ROOT_ATTR = "data-foquery-root";
 
@@ -54,9 +62,7 @@ export class FoQueryDOMRoot {
     focus?: string,
     options?: Types.HistoryOptions,
   ): FoQueryDOMParent {
-    const child = new FoQueryParentNode(name, this.root, { ...options, focus });
-    this.#rootNode.appendParent(child);
-    return new FoQueryDOMParent(element, child, this.root);
+    return appendParent(this, element, name, focus, options);
   }
 
   public appendLeaf(
@@ -64,9 +70,7 @@ export class FoQueryDOMRoot {
     names: readonly string[],
     focus?: () => boolean,
   ): FoQueryDOMLeaf {
-    const leaf = new FoQueryLeafNode(names, this.root, focus);
-    this.#rootNode.appendLeaf(leaf, element);
-    return new FoQueryDOMLeaf(element, leaf);
+    return appendLeaf(this, element, names, focus);
   }
 
   #handleRemovedSubtree(element: Element): void {
@@ -76,11 +80,11 @@ export class FoQueryDOMRoot {
     const bindings = rootBindings.get(this.root.xmlDoc)?.bindings;
     if (!bindings?.size) return;
     // Collect before notifying subscribers. An element's attributes only reflect its last binding.
-    const removed = bindings.get(element)?.slice() ?? [];
+    const removed = [...(elementBindings.get(element)?.get(this.root.xmlDoc) ?? [])];
     if (element.firstElementChild) {
       const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_ELEMENT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const entries = bindings.get(node as Element);
+        const entries = elementBindings.get(node as Element)?.get(this.root.xmlDoc);
         if (entries) removed.push(...entries);
       }
     }
@@ -91,7 +95,7 @@ export class FoQueryDOMRoot {
     return this.#rootNode.getParentForElement(target);
   }
 
-  public query(xpath: string): Types.XmlElement[] {
+  public query(xpath: string): Types.FoQueryXmlElement[] {
     return this.#rootNode.query(xpath);
   }
 
@@ -110,7 +114,7 @@ export class FoQueryDOMRoot {
     this.#rootNode.dispose();
     const registry = rootBindings.get(this.root.xmlDoc);
     rootBindings.delete(this.root.xmlDoc);
-    registry?.bindings.forEach((entries) => entries.forEach((binding) => binding.remove()));
+    registry?.bindings.forEach((binding) => binding.remove());
     const element = this.#element as HTMLElement & { __foQueryRoot?: FoQueryDOMRoot };
     if (element.__foQueryRoot === this) {
       element.removeAttribute(ROOT_ATTR);

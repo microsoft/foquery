@@ -12,7 +12,7 @@ import { ownership } from "./dom-ownership.js";
 export class FoQueryParentNode implements Types.FoQueryParentNode {
   #root: Types.RootNode;
   #attached = false;
-  #xmlElement: Types.XmlElement;
+  #xmlElement: Types.FoQueryXmlElement;
 
   public readonly node: Types.ParentNode;
   public readonly history: Types.History = (...args) =>
@@ -27,12 +27,12 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
     root: Types.RootNode,
     options?: Types.HistoryOptions & {
       focus?: string;
-      arbiter?: (candidates: Types.XmlElement[]) => Types.XmlElement;
+      arbiter?: (candidates: Types.FoQueryXmlElement[]) => Types.FoQueryXmlElement;
     },
   ) {
     this.#root = root;
 
-    const xmlElement: Types.XmlElement = root.xmlDoc.createElement(name);
+    const xmlElement: Types.FoQueryXmlElement = root.xmlDoc.createElement(name);
     xmlElement.setAttribute("type", "parent");
 
     this.#xmlElement = xmlElement;
@@ -67,7 +67,7 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
     leaf._attach(this.node, element);
   }
 
-  public query(xpath: string): Types.XmlElement[] {
+  public query(xpath: string): Types.FoQueryXmlElement[] {
     return evaluateXPath(this.#root.xmlDoc, this.#xmlElement, xpath);
   }
 
@@ -89,7 +89,7 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
     if (this.node.name === name) return;
 
     // Throws on an invalid XML name before anything is changed.
-    const newXmlElement: Types.XmlElement = this.#root.xmlDoc.createElement(name);
+    const newXmlElement: Types.FoQueryXmlElement = this.#root.xmlDoc.createElement(name);
     this.node.name = name;
     newXmlElement.setAttribute("type", "parent");
     if (this.node.lastFocused !== undefined) {
@@ -115,10 +115,10 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
 
   /** @internal Called by parent's appendParent() or FoQueryRootNode.appendParent() */
   _attach(parent: Types.ParentNode): void {
-    if (this.#attached) return;
     if (parent.xmlElement.ownerDocument !== this.#root.xmlDoc) {
       throw new Error("Cannot attach a parent to another FoQuery root");
     }
+    if (this.#attached) return;
 
     // appendChild rejects cycles. Commit the logical links only after it succeeds.
     parent.xmlElement.appendChild(this.#xmlElement);

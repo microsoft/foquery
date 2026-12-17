@@ -73,6 +73,30 @@ describe("FoQueryDOMParent", () => {
     container.remove();
   });
 
+  it("tears down logical descendants even when their elements stay mounted", () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const section = container.appendChild(document.createElement("section"));
+    const form = container.appendChild(document.createElement("form"));
+    const button = form.appendChild(document.createElement("button"));
+    const root = new FoQueryDOMRoot(container);
+    try {
+      const panel = root.appendParent(section, "Panel");
+      const editor = panel.appendParent(form, "Editor");
+      const leaf = editor.appendLeaf(button, ["Save"]);
+      panel.remove();
+
+      button.focus();
+      expect(leaf.leaf.lastFocused).toBeUndefined();
+      expect(leaf.leaf.parent).toBeUndefined();
+      expect(editor.node.parent).toBeUndefined();
+      expect(form.hasAttribute("data-foquery-parent")).toBe(false);
+      expect(button.hasAttribute("data-foquery-leaf")).toBe(false);
+    } finally {
+      root.dispose();
+      container.remove();
+    }
+  });
+
   it("builds nested parents via appendParent", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);

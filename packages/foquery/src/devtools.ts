@@ -18,6 +18,7 @@ export function enableFoQueryDevtools(
   installFoQueryRequestDevtools();
 
   const globalName = typeof devtools === "string" ? devtools : "__FOQUERY_ROOT__";
+  Object.defineProperty(rootNode, "__FOQUERY_DEVTOOLS_VERSION__", { value: 2 });
   devtoolsRoots.add(rootNode.root);
   (rootNode.root.window as unknown as Record<string, unknown>)[globalName] = rootNode;
 

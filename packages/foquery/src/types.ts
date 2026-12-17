@@ -6,7 +6,7 @@ export type CheckCallback = (element: HTMLElement) => boolean;
 
 export interface LeafNode {
   names: string[];
-  xmlElements: Map<string, XmlElement>;
+  xmlElements: Map<string, FoQueryXmlElement>;
   readonly element: HTMLElement | undefined;
   parent: ParentNode | undefined;
   focus?: () => boolean;
@@ -28,15 +28,15 @@ export type History = (
 
 export interface ParentNode extends HistoryOptions {
   readonly history: History;
-  query(xpath: string): XmlElement[];
+  query(xpath: string): FoQueryXmlElement[];
   requestFocus(xpath: string, options?: RequestFocusOptions): Request;
   name: string;
-  xmlElement: XmlElement;
+  xmlElement: FoQueryXmlElement;
   parent: ParentNode | undefined;
   children: Set<ParentNode>;
   leafs: Set<LeafNode>;
   focus?: string;
-  arbiter?: (candidates: XmlElement[]) => XmlElement;
+  arbiter?: (candidates: FoQueryXmlElement[]) => FoQueryXmlElement;
   checkCallbacks: Set<CheckCallback>;
   lastFocused: number | undefined;
   lastFocusedElement?: WeakRef<Element>;
@@ -52,10 +52,10 @@ export interface RootNode extends ParentNode {
     callback: (parentOrLeaf: ParentNode | LeafNode, removed?: boolean) => void,
   ) => () => void;
   notify: (parentOrLeaf: ParentNode | LeafNode, removed?: boolean) => void;
-  arbiter?: (candidates: XmlElement[]) => XmlElement;
+  arbiter?: (candidates: FoQueryXmlElement[]) => FoQueryXmlElement;
 }
 
-export interface XmlElement extends Element {
+export interface FoQueryXmlElement extends Element {
   foQueryParentNode?: ParentNode;
   foQueryIFrameParentNode?: ParentNode;
   foQueryRemoteFrameRef?: RemoteFrameRef;
@@ -63,6 +63,7 @@ export interface XmlElement extends Element {
 }
 
 export interface RemoteFrameRef {
+  unavailable?: boolean;
   iframeParentNode: ParentNode;
   iframeElement: WeakRef<HTMLIFrameElement>;
   frameId: string;
@@ -84,7 +85,7 @@ export interface FoQueryParentNode {
   bindRegion(region: Element | ((target: Node) => boolean)): () => void;
   appendParent(child: FoQueryParentNode): void;
   appendLeaf(leaf: FoQueryLeafNode, element: HTMLElement): void;
-  query(xpath: string): XmlElement[];
+  query(xpath: string): FoQueryXmlElement[];
   requestFocus(xpath: string, options?: RequestFocusOptions): Request;
   registerCheck(callback: CheckCallback): () => void;
   rename(name: string): void;
@@ -106,7 +107,7 @@ export interface FoQueryRootNode {
   getParentForElement(target: EventTarget | null): ParentNode | undefined;
   appendParent(child: FoQueryParentNode): void;
   appendLeaf(leaf: FoQueryLeafNode, element: HTMLElement): void;
-  query(xpath: string): XmlElement[];
+  query(xpath: string): FoQueryXmlElement[];
   requestFocus(xpath: string, options?: RequestFocusOptions): Request;
   registerCheck(callback: CheckCallback): () => void;
 }
@@ -133,9 +134,9 @@ export interface RequestDiagnostics {
   resolvedAt: number | undefined;
   cancelReason: CancelReason | undefined;
   xpath: string;
-  matchedElements: XmlElement[];
-  candidates: XmlElement[];
-  winner: XmlElement | undefined;
+  matchedElements: FoQueryXmlElement[];
+  candidates: FoQueryXmlElement[];
+  winner: FoQueryXmlElement | undefined;
   events: DiagnosticEvent[];
 }
 
