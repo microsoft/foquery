@@ -88,7 +88,7 @@ export function parseHistoryExpression(xpath: string) {
     if (char === ")") end = from;
   });
   if (end === -1 || !args[0] || args.length > 4) return;
-  const suffix = /^\s*(?:\[\s*(\d+)\s*\])?\s*$/.exec(xpath.slice(end));
+  const suffix = /^(?:\[\s*(\d+)\s*\])?$/.exec(xpath.slice(end).trim());
   if (!suffix) return;
   const [selector, children = "false", descending = "true", limit] = args;
   const boolean = /^(?:true|false)(?:\(\))?$/;

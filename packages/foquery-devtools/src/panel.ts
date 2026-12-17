@@ -6,6 +6,7 @@ import {
   DEVTOOLS_BRIDGE_VERSION,
   type ParentId,
   serializeTreeExpression,
+  inspectElementExpression,
   queryXPathExpression,
   focusExpression,
   activeRequestExpression,
@@ -252,17 +253,6 @@ function clearHighlightExpression(): string {
     var prev = window[highlightKey];
     if (prev && prev.cancel) prev.cancel();
     window[highlightKey] = null;
-  })()`;
-}
-
-function inspectElementExpression(globalName: string, leafId: number): string {
-  return `(function() {
-    var inst = window[${JSON.stringify(globalName)}];
-    if (!inst) return;
-    var root = inst.root;
-    ${nodeIdSnippet()}
-    ${findLeafByIdSnippet(globalName, leafId)}
-    if (el) inspect(el);
   })()`;
 }
 

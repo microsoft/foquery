@@ -4,11 +4,24 @@
  */
 import { describe, it, expect } from "vitest";
 import {
+  parseHistoryExpression,
   splitXPathExpressions,
   removeLastPredicate,
   removeLastPathStep,
   generateXPathSimplifications,
 } from "./xpath-utils";
+
+describe("parseHistoryExpression", () => {
+  it("allows whitespace around an optional history position", () => {
+    expect(parseHistoryExpression("history(.) \t\n")).toMatchObject({ index: undefined });
+    expect(parseHistoryExpression("history(.) \t[ 2 ]\n")).toMatchObject({ index: 1 });
+  });
+
+  it("rejects trailing text after whitespace or a position", () => {
+    expect(parseHistoryExpression(`history(.)${" ".repeat(10_000)}extra`)).toBeUndefined();
+    expect(parseHistoryExpression("history(.) [2] [3]")).toBeUndefined();
+  });
+});
 
 describe("splitXPathExpressions", () => {
   it("splits on | at top level", () => {

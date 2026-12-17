@@ -173,6 +173,16 @@ export function findLeafByIdSnippet(globalName: string, leafId: number): string 
   `;
 }
 
+export function inspectElementExpression(globalName: string, leafId: number): string {
+  return `(function() {
+    var inst = window[${JSON.stringify(globalName)}];
+    if (!inst) return;
+    ${nodeIdSnippet()}
+    ${findLeafByIdSnippet(globalName, leafId)}
+    if (el) inspect(el);
+  })()`;
+}
+
 export function queryXPathExpression(
   globalName: string,
   xpath: string,
