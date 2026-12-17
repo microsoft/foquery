@@ -14,6 +14,7 @@ export function queryHistory(
   descending = true,
   limit = Infinity,
 ): Element[] {
+  if (contextNode.getRootNode() !== root.xmlDoc) return [];
   const parents = new Set<Types.ParentNode>();
   for (const match of evaluateNative(root.xmlDoc, contextNode, xpath)) {
     const parent = match === root.xmlElement ? root : match.foQueryParentNode;

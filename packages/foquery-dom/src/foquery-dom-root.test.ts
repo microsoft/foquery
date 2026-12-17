@@ -7,6 +7,29 @@ import { RequestStatus } from "foquery";
 import { FoQueryDOMRoot } from "./foquery-dom-root";
 
 describe("FoQueryDOMRoot", () => {
+  it("keeps a sibling reinserted by a removal subscriber during subtree cleanup", async () => {
+    const container = document.body.appendChild(document.createElement("div"));
+    const wrapper = container.appendChild(document.createElement("div"));
+    const a = wrapper.appendChild(document.createElement("button"));
+    const b = wrapper.appendChild(document.createElement("button"));
+    const root = new FoQueryDOMRoot(container);
+    try {
+      const first = root.appendLeaf(a, ["A"]);
+      const second = root.appendLeaf(b, ["B"]);
+      root.root.subscribe((node, removed) => {
+        if (removed && node === second.leaf) container.append(a);
+      });
+      wrapper.remove();
+      await Promise.resolve();
+      expect(second.leaf.parent).toBeUndefined();
+      expect(root.query("//A")[0]?.foQueryLeafNode).toBe(first.leaf);
+      expect(a.getAttribute("data-foquery-leaf")).toBe("A");
+    } finally {
+      root.dispose();
+      container.remove();
+    }
+  });
+
   it("observes removals in a same-origin iframe's document", async () => {
     const iframe = document.createElement("iframe");
     document.body.appendChild(iframe);

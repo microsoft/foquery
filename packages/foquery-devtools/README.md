@@ -6,7 +6,7 @@ Chrome DevTools extension for inspecting FoQuery trees.
 
 - **Live tree view** — polls the inspected page every second, renders the FoQuery tree with parent/leaf distinction and lastFocused timestamps
 - **XPath query bar** — evaluates FoQuery selectors as you type, including `history(//Row)[1]`. History returns DOM elements, which count toward results and appear in diagnostics but are not logical tree nodes. Press Enter to trigger Focus.
-- **Context-bound queries** — click a parent node to select it, queries evaluate relative to that parent (e.g., `..` from a child to query its parent)
+- **Context-bound queries** — click a parent node to evaluate queries and Focus relative to it (e.g., `..` from a child to query its parent). Imported iframe parents use the inspected page's logical tree, not the frame's private DOM history. If the runtime lacks remote context support, those parents are not selectable.
 - **Focus button** — calls `requestFocus(xpath)` on the inspected page, shows diagnostics timeline
 - **Diagnostics timeline** — unified event log showing progressive matches, check callback states, and resolution with elapsed times and cancel reasons
 - **Active request tracking** — shows status of the current request even if triggered by the app (not the devtools)

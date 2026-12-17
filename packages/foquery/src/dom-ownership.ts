@@ -7,6 +7,16 @@ import { recordFocus } from "./focus-history.js";
 
 const roots = new WeakMap<Document, DomOwnership>();
 
+export function composedContains(container: Element | undefined, target: Element): boolean {
+  while (container) {
+    if (container.contains(target)) return true;
+    const root = target.getRootNode();
+    if (!("host" in root)) break;
+    target = (root as ShadowRoot).host;
+  }
+  return false;
+}
+
 export function rootForDocument(doc: Document): Types.RootNode | undefined {
   return roots.get(doc)?.root;
 }
@@ -30,7 +40,7 @@ class DomOwnership {
   #regions = new Set<{ parent: Types.ParentNode; contains: (target: Node) => boolean }>();
   #bindings = 0;
   #listeners?: AbortController;
-  #pending?: WeakRef<Element>;
+  #pending?: { target: WeakRef<Element>; owner: Types.ParentNode };
   readonly historyListeners = new Set<() => void>();
   #historyScheduled = false;
 
@@ -55,7 +65,7 @@ class DomOwnership {
       if (this.#recorded.has(event)) return;
       this.#recorded.add(event);
     }
-    if (this.#pending?.deref() === element) this.#pending = undefined;
+    if (this.#pending?.target.deref() === element) this.#pending = undefined;
     const limit = this.#limit(parent);
     if (!limit) {
       this.#history.delete(parent);
@@ -91,24 +101,35 @@ class DomOwnership {
     descending: boolean,
     limit: number,
   ): Element[] {
-    this.#commitFocus();
+    const pending = this.#pending?.target.deref();
+    const pendingOwner = pending && this.#pendingOwner(pending);
     const results: { element: Element; order: number }[] = [];
     for (const parent of parents) {
       // A Set also prevents double counting descendants matched by the selector itself.
       if (includeChildren) parent.children.forEach((child) => parents.add(child));
-      const entries = this.#history.get(parent);
-      if (!entries) continue;
-      const retained: HistoryEntry[] = [];
       const capacity = this.#limit(parent);
       const seen = new Set<Element>();
       const repeats = parent.allowHistoryDuplicates ?? this.root.allowHistoryDuplicates;
+      // Expose autofocus synchronously without evicting a committed visit until refs settle.
+      const provisional = pendingOwner === parent && capacity > 0 ? pending : undefined;
+      let remaining = capacity;
+      if (provisional) {
+        results.push({ element: provisional, order: this.#order + 1 });
+        remaining--;
+      }
+      const entries = this.#history.get(parent);
+      if (!entries) continue;
+      const retained: HistoryEntry[] = [];
       for (const entry of entries) {
         if (retained.length >= capacity) break;
         const element = entry.target.deref();
         if (!element?.isConnected || seen.has(element) || this.find(element) !== parent) continue;
         if (!repeats) seen.add(element);
         retained.push(entry);
-        results.push({ element, order: entry.order });
+        if (remaining && (repeats || element !== provisional)) {
+          results.push({ element, order: entry.order });
+          remaining--;
+        }
       }
       this.#history.set(parent, retained);
     }
@@ -140,17 +161,17 @@ class DomOwnership {
     const doc = this.root.window.document;
     if (this.#bindings++ === 0) doc.addEventListener("focusin", this.#onFocus, true);
     // React autoFocus may have fired before the binding's layout effect.
-    let active = doc.activeElement;
-    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    const active = this.#activeElement();
     if (
       active &&
-      parent.lastFocusedElement?.deref() !== active &&
+      !this.hasVisit(parent, active) &&
       (parent.xmlElement.isConnected
         ? this.find(active) === parent
         : typeof region === "function"
           ? region(active)
-          : region.contains(active))
+          : composedContains(region, active))
     ) {
+      this.observeShadow(active);
       recordFocus(parent, active);
       this.remember(parent, active);
     }
@@ -161,6 +182,25 @@ class DomOwnership {
       unbind();
       if (--this.#bindings === 0) doc.removeEventListener("focusin", this.#onFocus, true);
     };
+  }
+
+  hasVisit(parent: Types.ParentNode, target: Element): boolean {
+    return this.#history.get(parent)?.[0]?.target.deref() === target;
+  }
+
+  #activeElement(): Element | null {
+    let active = this.root.window.document.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    return active;
+  }
+
+  // A transition within one shadow tree doesn't cross its host.
+  observeShadow(target: Element): void {
+    let root = target.getRootNode();
+    while (root instanceof this.root.window.ShadowRoot) {
+      root.addEventListener("focusin", this.#onFocus, { capture: true, signal: this.signal });
+      root = root.host.getRootNode();
+    }
   }
 
   find(target: EventTarget | null): Types.ParentNode | undefined {
@@ -195,25 +235,40 @@ class DomOwnership {
     return owner;
   }
 
-  #onFocus = (event: FocusEvent) => {
+  #onFocus = (event: Event) => {
+    if (this.#recorded.has(event)) return;
     this.#commitFocus();
     const target = event.composedPath()[0] ?? event.target;
     if (!(target instanceof this.root.window.Element)) return;
     this.#recorded.add(event);
     const owner = this.find(target);
-    if (owner) recordFocus(owner, target);
-    // Autofocus can precede the new container ref. Resolve ownership before evicting
-    // anything, but still expose the visit synchronously to the next history read.
-    this.#pending = new WeakRef(target);
+    if (!owner) return;
+    this.observeShadow(target);
+    recordFocus(owner, target);
+    this.#pending = { target: new WeakRef(target), owner };
     this.root.window.queueMicrotask(this.#commitFocus);
   };
 
-  #commitFocus = () => {
-    const target = this.#pending?.deref();
+  #pendingOwner(target: Element): Types.ParentNode | undefined {
+    const original = this.#pending?.owner;
+    const owner = target.isConnected && this.find(target);
+    // A newly attached inner ref may claim autofocus, but never transfer a visit
+    // to an ancestor or sibling when the original owner goes away.
+    if (
+      owner &&
+      (owner === original ||
+        (original?.xmlElement.contains(owner.xmlElement) && this.#activeElement() === target))
+    )
+      return owner;
     this.#pending = undefined;
-    if (!target?.isConnected) return;
-    const owner = this.find(target);
-    if (!owner) return;
+    return undefined;
+  }
+
+  #commitFocus = () => {
+    const target = this.#pending?.target.deref();
+    const owner = target && this.#pendingOwner(target);
+    this.#pending = undefined;
+    if (!target || !owner) return;
     if (owner.lastFocusedElement?.deref() !== target) recordFocus(owner, target);
     this.remember(owner, target);
   };

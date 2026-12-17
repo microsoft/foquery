@@ -76,7 +76,9 @@ root.query("history(//Chat/Messages, false, true, 10)[2]"); // second newest, if
 root.requestFocus("//Chat"); // use Chat's relative history expression
 ```
 
-`historyLimit` sets the number of entries **per parent** (default `30`, `0` disables storage). By default refocusing an element moves it to the front. Set `allowHistoryDuplicates: true` to retain each visit instead. Root settings supply defaults; individual parents can override them.
+`historyLimit` sets the number of entries **per parent** (default `30`, `0` disables storage). By default refocusing an element moves it to the front. Set `allowHistoryDuplicates: true` to retain each visit instead. A successful request that leaves focus unchanged does not add a visit. Root settings supply defaults; individual parents can override them.
+
+During autofocus, `history()` can show the new visit before a nested region finishes mounting. Reading it does not evict the previous visit from the outer parent. Once the nested region takes ownership, only its history includes the new visit. Removing a region does not transfer pending visits to its ancestor.
 
 Both roots and parents expose `history(xpath = ".", includeChildren = false, descending = true, limit = Infinity)`. The first argument selects parents relative to the caller. `includeChildren` includes all descendants. Results from overlapping selections are merged in visit order, newest first (`false` for oldest first), then limited. The result limit is independent of storage capacity.
 
@@ -128,6 +130,8 @@ rootNode.requestFocus("//content/message/CardInIframe//Card/DefaultFocusable");
 
 The iframe node receives serialized child tree snapshots through `postMessage` and imports them under its XML element. Queries can return local `Types.FoQueryXmlElement` objects and remote iframe-backed XML elements in the same result array.
 
+Disconnected registrations keep their positions in the snapshot but aren't focus candidates. The child watches DOM attachment and rechecks unavailable targets, including controls inserted into a previously unobserved shadow root.
+
 When `frameId` is omitted, the node adopts the frameId announced by the document loaded in its iframe (messages whose `source` is `iframe.contentWindow`), so several iframes work without coordinating ids. Generated default frameIds include a random part, so they don't repeat across child documents. If the iframe loads a document with a different frameId, the old snapshot is dropped and pending requests are re-delegated to the new document. With `verifySource: false` the sender can't be identified, so pass the same explicit `frameId` to both sides.
 
 `remove()` detaches the node and stops listening; appending it again reconnects and asks the child for a fresh snapshot. `dispose()` disconnects permanently.
@@ -167,7 +171,9 @@ childRoot.requestFocus("/FrameRoot/Card/DefaultFocusable");
 rootNode.requestFocus("/Root/content/message/CardInIframe/Card/DefaultFocusable");
 ```
 
-The iframe's own path is absolute and gets position predicates for same-named siblings (`/Root/Frame[2]//...`). Likewise, the path the parent delegates to a child selects the chosen remote element in the snapshot (`/*/Card/Item[2]`), not every node with the same names.
+The iframe's own path is absolute and gets position predicates for same-named siblings (`/Root/Frame[2]//...`). The path the parent delegates to a child selects the chosen remote element in the snapshot (`/*/Card/Item[2]`). The child also checks the registration's identity: if a different item moves into that position, the parent must select it again. If an ancestor check fails on a later match, the parent withdraws the outstanding delegation.
+
+For a child `history()` request the parent coordinates access to the requesting frame, not its sibling position. The child evaluates the history expression locally, so removing an earlier sibling doesn't redirect or invalidate the restore.
 
 Absolute paths outside the child snapshot are forwarded unchanged, which lets a child request focus in the parent app or a sibling iframe without seeing the parent tree:
 
@@ -182,7 +188,9 @@ childRoot.requestFocus("//content/message/SecondaryCardInIframe//Card/DefaultFoc
 
 Iframe messages use a versioned FoQuery namespace and are ignored when the namespace, version, source window, or configured origin does not match. The protocol includes `child-ready`, `tree-state`, `request-tree-state`, `request-focus`, `delegate-focus`, `focus-result`, and `cancel-focus` messages. The parent sends `request-tree-state` when it connects; the child answers with its `tree-state` whatever frameId the request carries. An invalid snapshot does not replace the last valid tree or its frameId.
 
-Canceling or timing out a forwarded request sends `cancel-focus`. Disconnecting the parent node cancels outstanding child requests and replies to the child. A `child-ready` from a reloaded iframe discards the previous snapshot and cancels the previous document's requests without sending their results to the new document, even when the frameId stays the same.
+Canceling or timing out a forwarded request sends `cancel-focus`. Return delegations carry the originating request ID so the child rejects them if that request has already ended. Clicks and focus changes in the requesting document can cancel it even before the parent delegates focus. When a new request supersedes a delegated request, the parent sends cancellation immediately and waits briefly for `focus-result` before handing off.
+
+Disconnecting the parent node cancels outstanding child requests and replies to the child. A `child-ready` from a reloaded iframe discards the previous snapshot and cancels the previous document's requests without sending their results to the new document, even when the frameId stays the same.
 
 A delegated request that the child cancels because the user clicked or moved focus inside the iframe cancels the parent request with the same reason (`focus-result` carries `cancelReason`) instead of retrying. While a request is delegated, focus moving into the delegated iframe is expected; focus moving to any other element, including another candidate iframe, cancels the request. A frame target that answers with no focus candidates is not delegated to again until that frame sends a new tree; other candidates are tried meanwhile.
 
@@ -194,7 +202,7 @@ A delegated request that the child cancels because the user clicked or moved foc
 - **Diagnostics** — `request.diagnostics` exposes a unified `events` timeline with all progressive matches, check states, and resolution events. Also exposes `matchedElements`, `candidates`, `winner` (the candidate that received focus), and `cancelReason`.
 - **Cancel reasons** — canceled requests include a reason: `superseded` (new request replaced it), `user-click` (mousedown on page), `focus-moved` (focusin on another element), or `api` (explicit `cancel()` call).
 - **lastFocused sorting** — candidates are sorted by most recent focus before picking a winner or passing them to an arbiter. Local focus changes in the same millisecond retain their event order.
-- **Arbiter** — parent-level and root-level functions receive a copy of the ranked candidates. Return one of those elements. If the result isn't a current candidate, FoQuery uses the first ranked candidate.
+- **Arbiter** — parent-level and root-level functions receive a copy of the ranked candidates. Return one of those elements. If the result isn't a current candidate, FoQuery uses the first ranked candidate. A parent sends its preferred candidate to the next level of arbitration and keeps the alternatives for polling if the winner cannot take focus.
 - **Single active request** — public `requestFocus` calls share one app-wide transaction. A new request supersedes the previous one; if the previous request has already delegated final focus into an iframe, the next request waits briefly for the iframe result so the previous transaction can resolve success or cancel cleanly before the next starts.
 - **Timeout** — resolves with `TimedOut` if the full query doesn't match within the specified duration.
 - **FocusOptions** — pass `{ focusOptions: { focusVisible: true } }` to control how `element.focus()` is called.

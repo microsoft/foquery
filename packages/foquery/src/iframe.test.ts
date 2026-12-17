@@ -2077,6 +2077,227 @@ describe("FoQuery iframe support", () => {
       return { parent, frame, child, row, item, leaf, dispose };
     }
 
+    it.each(["//Frame/Row/Item", "//Item", "history(//Row)[1]"])(
+      "withdraws a blocked %s before handing focus to the next local request",
+      async (xpath) => {
+        const { parent, child, item, leaf, dispose } = connectedFrame();
+        const local = createButton(document, "Local");
+        parent.appendLeaf(new FoQueryLeafNode(["Local"], parent.root), local);
+        const check = vi.fn(() => false);
+        leaf.registerCheck(check);
+        try {
+          item.focus();
+          item.blur();
+          const focus = vi.spyOn(item, "focus");
+          const origin = xpath.startsWith("//Frame") ? parent : child;
+          const request = origin.requestFocus(xpath, { timeout: 2000 });
+          await waitForCondition(() => check.mock.calls.length > 0);
+          const next = parent.requestFocus("//Local", { timeout: 1000 });
+          await expect(next.promise).resolves.toBe(RequestStatus.Succeeded);
+          // Release in the same turn as handoff, before another postMessage can arrive.
+          check.mockReturnValue(true);
+          child.root.notify(leaf.leaf);
+          await expect(request.promise).resolves.toBe(RequestStatus.Canceled);
+          expect(focus).not.toHaveBeenCalled();
+          expect(document.activeElement).toBe(local);
+        } finally {
+          local.remove();
+          dispose();
+        }
+      },
+    );
+
+    it("stops a delegated child request synchronously when its caller cancels", async () => {
+      const { child, item, leaf, dispose } = connectedFrame();
+      const check = vi.fn(() => false);
+      leaf.registerCheck(check);
+      const focus = vi.spyOn(item, "focus");
+      try {
+        const request = child.requestFocus("//Item", { timeout: 1000 });
+        await waitForCondition(() => check.mock.calls.length > 0);
+        request.cancel();
+        check.mockReturnValue(true);
+        child.root.notify(leaf.leaf);
+        await expect(request.promise).resolves.toBe(RequestStatus.Canceled);
+        expect(focus).not.toHaveBeenCalled();
+      } finally {
+        dispose();
+      }
+    });
+
+    it.each(["//Item", "history(//Row)[1]"])(
+      "rejects the return delegation of a synchronously canceled %s",
+      async (xpath) => {
+        const { parent, child, item, dispose } = connectedFrame();
+        const coordinated = vi.spyOn(parent, "requestFocus");
+        try {
+          item.focus();
+          item.blur();
+          const focus = vi.spyOn(item, "focus");
+          const request = child.requestFocus(xpath, { timeout: 1000 });
+          request.cancel();
+          await expect(request.promise).resolves.toBe(RequestStatus.Canceled);
+          await waitForCondition(() => coordinated.mock.results.length > 0);
+          await expect(coordinated.mock.results[0].value.promise).resolves.toBe(
+            RequestStatus.Canceled,
+          );
+          expect(focus).not.toHaveBeenCalled();
+        } finally {
+          dispose();
+        }
+      },
+    );
+
+    it("does not let a stale positional delegation select a different row", async () => {
+      const { parent, child, row, item, leaf, dispose } = connectedFrame();
+      const enabled = new FoQueryParentNode("Enabled", child.root);
+      row.appendParent(enabled);
+      const other = new FoQueryParentNode("Row", child.root);
+      child.appendParent(other);
+      const next = createButton(item.ownerDocument, "Other");
+      other.appendLeaf(new FoQueryLeafNode(["Item"], child.root), next);
+      const focus = vi.spyOn(next, "focus");
+      const check = vi.fn(() => false);
+      leaf.registerCheck(check);
+      try {
+        const request = parent.requestFocus("//Frame/Row[Enabled]/Item", { timeout: 2000 });
+        await waitForCondition(() => check.mock.calls.length > 0);
+        row.remove();
+        await waitForCondition(() => !request.diagnostics?.winner);
+        expect(focus).not.toHaveBeenCalled();
+        expect(request.status).toBe(RequestStatus.Waiting);
+        other.appendParent(new FoQueryParentNode("Enabled", child.root));
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(focus).toHaveBeenCalledTimes(1);
+      } finally {
+        dispose();
+      }
+    });
+
+    it("requires fresh approval for a replacement at the same path before delegation arrives", async () => {
+      const { parent, frame, child, row, item, leaf, dispose } = connectedFrame();
+      const next = createButton(item.ownerDocument, "Replacement");
+      const focus = vi.spyOn(next, "focus");
+      const check = vi.fn(() => false).mockReturnValueOnce(true);
+      frame.registerCheck(check);
+      try {
+        await waitForCondition(() => parent.query("//Frame/Row/Item").length === 1);
+        const request = parent.requestFocus("//Frame/Row/Item", { timeout: 2000 });
+        leaf.remove();
+        row.appendLeaf(new FoQueryLeafNode(["Item"], child.root), next);
+        await waitForCondition(() => check.mock.calls.length > 1);
+        expect(focus).not.toHaveBeenCalled();
+        check.mockReturnValue(true);
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(focus).toHaveBeenCalledTimes(1);
+      } finally {
+        dispose();
+      }
+    });
+
+    it("keeps a pending history restore scoped to its frame after sibling removal", async () => {
+      const { parent, frame, child, item, leaf, dispose } = connectedFrame();
+      const first = new FoQueryIFrameParentNode(
+        "Frame",
+        parent.root,
+        document.createElement("iframe"),
+        {
+          targetOrigin: "*",
+        },
+      );
+      frame.remove();
+      parent.appendParent(first);
+      parent.appendParent(frame);
+      const check = vi.fn(() => false);
+      leaf.registerCheck(check);
+      try {
+        item.focus();
+        item.blur();
+        await waitForCondition(() => parent.query("//Frame[2]/Row/Item").length === 1);
+        const request = child.requestFocus("history(//Row)[1]", { timeout: 1500 });
+        await waitForCondition(() => check.mock.calls.length > 0);
+        first.remove();
+        check.mockReturnValue(true);
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(item.ownerDocument.activeElement).toBe(item);
+      } finally {
+        first.remove();
+        dispose();
+      }
+    });
+
+    it("withdraws a delegated winner when its ancestor check closes", async () => {
+      const { parent, frame, child, item, leaf, dispose } = connectedFrame();
+      const ancestor = vi.fn(() => true);
+      frame.registerCheck(ancestor);
+      const check = vi.fn(() => false);
+      leaf.registerCheck(check);
+      const focus = vi.spyOn(item, "focus");
+      try {
+        const request = parent.requestFocus("//Frame/Row/Item", { timeout: 2000 });
+        await waitForCondition(() => check.mock.calls.length > 0);
+        ancestor.mockReturnValue(false);
+        child.root.notify(leaf.leaf);
+        await waitForCondition(() => ancestor.mock.results.some(({ value }) => !value));
+        check.mockReturnValue(true);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(focus).not.toHaveBeenCalled();
+        expect(request.status).toBe(RequestStatus.Waiting);
+        ancestor.mockReturnValue(true);
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(focus).toHaveBeenCalledTimes(1);
+      } finally {
+        dispose();
+      }
+    });
+
+    it.each(["mousedown", "focusin"])(
+      "observes %s in the requesting document before delegation",
+      async (interaction) => {
+        const { child, item, frame, dispose } = connectedFrame();
+        const visit = createButton(item.ownerDocument, "Visit");
+        child.appendLeaf(new FoQueryLeafNode(["Visit"], child.root), visit);
+        const check = vi.fn(() => false);
+        frame.registerCheck(check);
+        try {
+          visit.focus();
+          visit.blur();
+          const focus = vi.spyOn(visit, "focus");
+          const request = child.requestFocus("history(.)[1]", { timeout: 1000 });
+          await waitForCondition(() => check.mock.calls.length > 0);
+          if (interaction === "mousedown")
+            item.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+          else item.focus();
+          check.mockReturnValue(true);
+          await expect(request.promise).resolves.toBe(RequestStatus.Canceled);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          expect(focus).not.toHaveBeenCalled();
+        } finally {
+          dispose();
+        }
+      },
+    );
+
+    it("discovers a detached registration inserted into an unobserved shadow root", async () => {
+      const { parent, child, row, item, dispose } = connectedFrame();
+      const doc = item.ownerDocument;
+      const shadow = doc.body.appendChild(doc.createElement("div")).attachShadow({ mode: "open" });
+      const late = doc.createElement("button");
+      row.appendLeaf(new FoQueryLeafNode(["Late"], child.root), late);
+      try {
+        await waitForCondition(() => parent.query("//Frame/Row/Item").length === 1);
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        expect(parent.query("//Frame/Row/Late")).toHaveLength(0);
+        const request = parent.requestFocus("//Frame/Row/Late", { timeout: 1000 });
+        shadow.append(late);
+        expect(child.query("//Row/Late")).toHaveLength(1);
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(shadow.activeElement).toBe(late);
+      } finally {
+        dispose();
+      }
+    });
+
     it("coordinates child history in the app but restores the child's actual visit", async () => {
       const { parent, frame, child, row, item, dispose } = connectedFrame();
       const region = item.ownerDocument.createElement("section");

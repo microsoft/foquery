@@ -67,7 +67,7 @@ Nodes are tagged with data attributes for identification:
 
 Calling `remove()` on a DOM parent also tears down its logical descendants, including leaves and iframe bindings, even if their elements remain mounted.
 
-When an element leaves the root container, the root's `MutationObserver` calls `remove()` on all its bindings and those of its DOM descendants. Elements moved within the same root and bindings owned by a separate nested root are left attached. Registering a moved element in a new root immediately releases all of its registrations in roots it left, without waiting for their observers.
+When an element leaves the root container, the root's `MutationObserver` calls `remove()` on all its bindings and those of its DOM descendants. Elements moved within the same root and bindings owned by a separate nested root are left attached. The observer rechecks membership before each removal so a subscriber can reinsert a sibling without losing its binding. Registering a moved element in a new root immediately releases all of its registrations in roots it left, without waiting for their observers.
 
 ## Optional iframe API
 

@@ -12,6 +12,46 @@ import { FoQueryContext, FoQueryContextProps } from "./foquery-context";
 import { useFoQuery } from "./use-foquery";
 
 describe("useFoQuery", () => {
+  it("keeps only the last element when a registration subscriber re-enters the ref", () => {
+    let context: FoQueryContextProps | undefined;
+    let ref: React.RefCallback<HTMLButtonElement>;
+    function Capture() {
+      context = React.useContext(FoQueryContext);
+      ref = useFoQuery<HTMLButtonElement>(["Item"]);
+      return null;
+    }
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const a = document.body.appendChild(document.createElement("button"));
+    const b = document.body.appendChild(document.createElement("button"));
+    try {
+      flushSync(() =>
+        root.render(
+          <FoQueryProvider window={window}>
+            <Capture />
+          </FoQueryProvider>,
+        ),
+      );
+      context!.subscribe((node, removed) => {
+        if (!removed && "element" in node && node.element === a) ref(b);
+      });
+      ref!(a);
+      const items = context!.query("//Item");
+      expect(items).toHaveLength(1);
+      expect(items[0].foQueryLeafNode!.element).toBe(b);
+      ref!(null);
+      expect(context!.root.leafs.size).toBe(0);
+      ref!(a);
+      flushSync(() => root.render(null));
+      expect(context!.root.leafs.size).toBe(0);
+    } finally {
+      root.unmount();
+      a.remove();
+      b.remove();
+      container.remove();
+    }
+  });
+
   it("registers a leaf node in the XML tree", () => {
     let rootContext: FoQueryContextProps | undefined;
 

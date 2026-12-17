@@ -107,6 +107,44 @@ async function waitForExampleFrame(app: Page, role: string): Promise<Frame> {
   throw new Error(`Timed out waiting for ${role} example frame`);
 }
 
+async function addRemoteRow(app: Page) {
+  await app.evaluate(async () => {
+    // Load the same development runtime as the example, with a controllable child tree.
+    const runtime = performance
+      .getEntriesByType("resource")
+      .find((entry) => entry.name.includes("/foquery/src/index.development.ts"))!.name;
+    const { FoQueryRootNode, FoQueryParentNode, FoQueryLeafNode } = await import(runtime);
+    const { FoQueryIFrameParentNode, connectFoQueryChildFrame } = await import(
+      new URL("iframe.development.ts", runtime).href
+    );
+    const root = (window as unknown as Record<string, InstanceType<typeof FoQueryRootNode>>)
+      .__FOQUERY_ROOT__;
+    const local = document.body.appendChild(document.createElement("button"));
+    local.textContent = "Local Item";
+    root.appendLeaf(new FoQueryLeafNode(["Item"], root.root), local);
+    const iframe = document.body.appendChild(document.createElement("iframe"));
+    iframe.title = "Row frame";
+    const frameId = "row-frame";
+    root.appendParent(
+      new FoQueryIFrameParentNode("Frame", root.root, iframe, {
+        targetOrigin: location.origin,
+        frameId,
+        verifySource: false,
+      }),
+    );
+    const child = new FoQueryRootNode(iframe.contentWindow);
+    const row = new FoQueryParentNode("Row", child.root);
+    child.appendParent(row);
+    const button = iframe.contentDocument!.body.appendChild(document.createElement("button"));
+    button.textContent = "Remote Item";
+    const leaf = new FoQueryLeafNode(["Item"], child.root);
+    row.appendLeaf(leaf, button);
+    connectFoQueryChildFrame(child, { frameId, parentOrigin: location.origin });
+    Object.assign(window, { renameItem: () => leaf.rename(["Renamed"]) });
+  });
+  return app.frameLocator('iframe[title="Row frame"]').getByRole("button");
+}
+
 test.describe("devtools panel UI against live example app", () => {
   let app: Page;
   let panel: Page;
@@ -208,6 +246,55 @@ test.describe("devtools panel UI against live example app", () => {
   });
 
   test.describe("cross-origin iframe devtools actions", () => {
+    test("a remote parent scopes both the query and focus despite a matching local leaf", async () => {
+      const remote = await addRemoteRow(app);
+      await panel.click('.tree-node-label[data-name="Row"]');
+      await expect(panel.locator("#xpath-context")).toHaveText("<Row>");
+      await panel.fill("#xpath-input", "./Item");
+      await expect(panel.locator("#tree .xpath-match")).toHaveAttribute(
+        "data-match-key",
+        /:row-frame:\/\*\/Row\/Item$/,
+      );
+      await panel.click("#focus-btn");
+      await expect(remote).toBeFocused();
+      await expect(app.getByText("Local Item")).not.toBeFocused();
+      await expect(panel.locator("#tree .selected > .tree-node-label")).toHaveAttribute(
+        "data-name",
+        "Row",
+      );
+    });
+
+    test("a pending relative request follows its remote parent across snapshots", async () => {
+      const remote = await addRemoteRow(app);
+      await panel.click('.tree-node-label[data-name="Row"]');
+      await panel.fill("#xpath-input", "./Renamed");
+      await expect(panel.locator("#xpath-results")).toHaveText("0 results");
+      await panel.press("#xpath-input", "Enter");
+      await expect(panel.locator(".diag-request")).toHaveText("request: ./Renamed");
+      await app.evaluate(() => (window as unknown as { renameItem(): void }).renameItem());
+      await expect(remote).toBeFocused();
+      await expect(panel.locator("#xpath-context")).toHaveText("<Row>");
+    });
+
+    test("mouseleave clears a remote highlight even after the leaf is renamed", async () => {
+      const remote = await addRemoteRow(app);
+      const item = panel.locator('[data-match-key$=":row-frame:/*/Row/Item"] > .tree-node-label');
+      await item.waitFor();
+      // Keep the original label until mouseleave, independent of the panel's poll timer.
+      await panel.click("#connect-btn");
+      await item.hover();
+      const color = "rgb(56, 189, 248)";
+      await expect(remote).toHaveCSS("outline-color", color);
+      await app.evaluate(() => (window as unknown as { renameItem(): void }).renameItem());
+      await app.waitForFunction(() => {
+        const root = (window as unknown as { __FOQUERY_ROOT__: { query(s: string): Element[] } })
+          .__FOQUERY_ROOT__;
+        return root.query("//Row/Renamed").length && !root.query("//Row/Item").length;
+      });
+      await panel.locator("#xpath-input").hover();
+      await expect(remote).not.toHaveCSS("outline-color", color);
+    });
+
     test("siblings with identical frame IDs and paths keep distinct actions and matches", async () => {
       await panel.waitForSelector(`.tree-node[data-match-key$="${PRIMARY_DEEPEST_REMOTE_KEY}"]`);
       const secondary = await waitForExampleFrame(app, "secondary");

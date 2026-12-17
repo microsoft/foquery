@@ -18,6 +18,184 @@ function mountButton() {
 }
 
 describe("FoQueryRequest", () => {
+  it("does not restore a control moved into another region by a check", async () => {
+    const root = new FoQueryRootNode(window);
+    const first = new FoQueryParentNode("First", root.root);
+    const second = new FoQueryParentNode("Second", root.root);
+    root.appendParent(first);
+    root.appendParent(second);
+    const section = document.body.appendChild(document.createElement("section"));
+    const other = section.appendChild(document.createElement("div"));
+    const item = section.appendChild(mountButton());
+    onTestFinished(() => {
+      root.dispose();
+      section.remove();
+    });
+    first.bindRegion(section);
+    second.bindRegion(other);
+    item.focus();
+    item.blur();
+    first.registerCheck(() => {
+      other.append(item);
+      return true;
+    });
+    second.registerCheck(() => false);
+    const request = first.requestFocus("history(.)[1]", { timeout: 160 });
+    await expect(request.promise).resolves.toBe(RequestStatus.TimedOut);
+    expect(document.activeElement).not.toBe(item);
+  });
+
+  it.each(["//Panel", "history(//Panel)[2]"])(
+    "rechecks the position of %s when a check removes a more recent visit",
+    async (path) => {
+      const root = new FoQueryRootNode(window);
+      const panel = new FoQueryParentNode("Panel", root.root, { focus: "history(.)[2]" });
+      root.appendParent(panel);
+      const [a, b, c] = [mountButton(), mountButton(), mountButton()];
+      for (const item of [a, b, c]) {
+        panel.appendLeaf(new FoQueryLeafNode(["Item"], root.root), item);
+        item.focus();
+      }
+      const attempted = vi.spyOn(b, "focus");
+      panel.registerCheck(() => {
+        c.remove();
+        return true;
+      });
+      await expect(root.requestFocus(path, { timeout: 600 }).promise).resolves.toBe(
+        RequestStatus.Succeeded,
+      );
+      expect(attempted).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(a);
+    },
+  );
+
+  it("stops checking ancestors when a leaf check disconnects its target", async () => {
+    const root = new FoQueryRootNode(window);
+    const panel = new FoQueryParentNode("Panel", root.root);
+    const leaf = new FoQueryLeafNode(["Item"], root.root);
+    root.appendParent(panel);
+    panel.appendLeaf(leaf, mountButton());
+    leaf.registerCheck((el) => {
+      el.remove();
+      return true;
+    });
+    const check = vi.fn(() => true);
+    panel.registerCheck(check);
+    root.registerCheck(check);
+    await expect(root.requestFocus("//Item", { timeout: 120 }).promise).resolves.toBe(
+      RequestStatus.TimedOut,
+    );
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it("honors the containing leaf check across an open shadow root", async () => {
+    const root = new FoQueryRootNode(window);
+    const panel = new FoQueryParentNode("Panel", root.root);
+    const host = document.body.appendChild(document.createElement("div"));
+    onTestFinished(() => {
+      root.dispose();
+      host.remove();
+    });
+    const inner = host.attachShadow({ mode: "open" }).appendChild(document.createElement("button"));
+    root.appendParent(panel);
+    panel.bindRegion(host);
+    const leaf = new FoQueryLeafNode(["Host"], root.root);
+    panel.appendLeaf(leaf, host);
+    const check = vi.fn(() => false);
+    leaf.registerCheck(check);
+    inner.focus();
+    inner.blur();
+    expect(panel.history()).toEqual([inner]);
+    await expect(panel.requestFocus("history(.)[1]", { timeout: 120 }).promise).resolves.toBe(
+      RequestStatus.TimedOut,
+    );
+    expect(check).toHaveBeenCalledWith(inner);
+    expect(host.shadowRoot?.activeElement).toBeNull();
+  });
+
+  it.each(["focusin", "mousedown"])("cancels a queued request on same-turn %s", async (event) => {
+    const root = new FoQueryRootNode(window);
+    const target = mountButton();
+    const other = mountButton();
+    root.appendLeaf(new FoQueryLeafNode(["Item"], root.root), target);
+    const previous = root.requestFocus("//Missing");
+    const next = root.requestFocus("//Item", { timeout: 500 });
+    if (event === "focusin") other.focus();
+    else other.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    await expect(previous.promise).resolves.toBe(RequestStatus.Canceled);
+    await expect(next.promise).resolves.toBe(RequestStatus.Canceled);
+    expect(document.activeElement).not.toBe(target);
+  });
+
+  it("keeps parent arbiter alternatives even when the preferred leaf is disabled", async () => {
+    const root = new FoQueryRootNode(window);
+    const disabled = mountButton();
+    const live = mountButton();
+    const panel = new FoQueryParentNode("Panel", root.root, {
+      focus: "./Item",
+      arbiter: (items) => items.find((item) => item.foQueryLeafNode?.element === disabled)!,
+    });
+    root.appendParent(panel);
+    disabled.disabled = true;
+    for (const item of [disabled, live])
+      panel.appendLeaf(new FoQueryLeafNode(["Item"], root.root), item);
+    live.focus();
+    live.blur();
+    const request = root.requestFocus("//Panel", { timeout: 500 });
+    expect(request.diagnostics?.winner?.foQueryLeafNode?.element).toBe(disabled);
+    await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+    expect(document.activeElement).toBe(live);
+  });
+
+  it("updates progressive history when an equally deep union branch replaces the first", async () => {
+    const root = new FoQueryRootNode(window);
+    onTestFinished(() => root.dispose());
+    const a = new FoQueryParentNode("A", root.root);
+    root.appendParent(a);
+    const request = root.requestFocus("history(//A/Row | //B/Row)[2]", { timeout: 2000 });
+    const last = () => request.diagnostics?.events.at(-1);
+    await vi.waitFor(() => expect(last()).toMatchObject({ type: "partial-match", xpath: "//A" }));
+    a.remove();
+    root.appendParent(new FoQueryParentNode("B", root.root));
+    await vi.waitFor(() => expect(last()).toMatchObject({ type: "partial-match", xpath: "//B" }));
+    expect(request.status).toBe(RequestStatus.Waiting);
+  });
+
+  it("reports degradation when an incomplete indexed history loses its only DOM visit", async () => {
+    const root = new FoQueryRootNode(window);
+    onTestFinished(() => root.dispose());
+    const rows = new FoQueryParentNode("Rows", root.root);
+    root.appendParent(rows);
+    const button = mountButton();
+    rows.appendLeaf(new FoQueryLeafNode(["Item"], root.root), button);
+    button.focus();
+    const request = root.requestFocus("history(//Rows)[2]", { timeout: 2000 });
+    const last = () => request.diagnostics?.events.at(-1);
+    await vi.waitFor(() => expect(last()).toMatchObject({ xpath: "history(//Rows)" }));
+    button.remove();
+    await vi.waitFor(() => expect(last()).toMatchObject({ type: "degraded", xpath: "//Rows" }));
+    expect(request.status).toBe(RequestStatus.Waiting);
+  });
+
+  it.each(["//Item", "history(.)[1]"])(
+    "does not count no-op %s requests as new visits",
+    async (path) => {
+      const root = new FoQueryRootNode(window, "Root", { allowHistoryDuplicates: true });
+      const target = mountButton();
+      root.appendLeaf(new FoQueryLeafNode(["Item"], root.root), target);
+      target.focus();
+      for (let i = 0; i < 2; i++) {
+        await expect(root.requestFocus(path, { timeout: 500 }).promise).resolves.toBe(
+          RequestStatus.Succeeded,
+        );
+        expect(root.history()).toEqual([target]);
+      }
+      target.blur();
+      target.focus();
+      expect(root.history()).toEqual([target, target]);
+    },
+  );
+
   it("progresses through history selectors and visits without focusing a partial match", async () => {
     const root = new FoQueryRootNode(window);
     const chat = new FoQueryParentNode("Chat", root.root);

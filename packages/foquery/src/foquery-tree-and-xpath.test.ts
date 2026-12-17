@@ -14,6 +14,135 @@ function mountButton() {
 }
 
 describe("Tree building and XPath queries", () => {
+  it("does not commit a provisional visit or evict the previous visit during nested autofocus", async () => {
+    const root = new FoQueryRootNode(window, "Root", { historyLimit: 1 });
+    const outer = new FoQueryParentNode("Outer", root.root);
+    root.appendParent(outer);
+    const section = document.body.appendChild(document.createElement("section"));
+    onTestFinished(() => {
+      root.dispose();
+      section.remove();
+    });
+    outer.bindRegion(section);
+    const editor = section.appendChild(mountButton());
+    const message = section.appendChild(mountButton());
+    editor.focus();
+    message.focus();
+    expect(outer.history()).toEqual([message]);
+    const inner = new FoQueryParentNode("Inner", root.root);
+    outer.appendParent(inner);
+    inner.bindRegion(message);
+    await Promise.resolve();
+    expect(inner.history()).toEqual([message]);
+    expect(outer.history()).toEqual([editor]);
+  });
+
+  it.each(["move", "unbind"])("does not transfer a pending visit on %s", async (action) => {
+    const root = new FoQueryRootNode(window, "Root", { historyLimit: 1 });
+    const outer = new FoQueryParentNode("Outer", root.root);
+    const inner = new FoQueryParentNode("Inner", root.root);
+    root.appendParent(outer);
+    outer.appendParent(inner);
+    const section = document.body.appendChild(document.createElement("section"));
+    onTestFinished(() => {
+      root.dispose();
+      section.remove();
+    });
+    const editor = section.appendChild(mountButton());
+    const list = section.appendChild(document.createElement("div"));
+    const message = list.appendChild(mountButton());
+    editor.id = "editor";
+    message.id = "message";
+    outer.bindRegion(section);
+    const unbind = inner.bindRegion(list);
+    editor.focus();
+    message.focus();
+    if (action === "move") section.append(message);
+    else {
+      unbind();
+      inner.remove();
+    }
+    await Promise.resolve();
+    expect(outer.history()[0]).toBe(editor);
+    expect(inner.history()).toEqual([]);
+  });
+
+  it("does not credit a sibling with a visit when a move causes focus loss", async () => {
+    const root = new FoQueryRootNode(window);
+    const a = new FoQueryParentNode("A", root.root);
+    const b = new FoQueryParentNode("B", root.root);
+    root.appendParent(a);
+    root.appendParent(b);
+    const first = document.body.appendChild(document.createElement("section"));
+    const second = document.body.appendChild(document.createElement("section"));
+    onTestFinished(() => {
+      root.dispose();
+      first.remove();
+      second.remove();
+    });
+    a.bindRegion(first);
+    b.bindRegion(second);
+    const button = first.appendChild(mountButton());
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    second.append(button);
+    await Promise.resolve();
+    expect(document.activeElement).not.toBe(button);
+    expect(a.history()).toEqual([]);
+    expect(b.history()).toEqual([]);
+    expect(b.node.lastFocused).toBeUndefined();
+  });
+
+  it("tracks successive visits inside the same open shadow root exactly once", async () => {
+    const root = new FoQueryRootNode(window, "Root", { allowHistoryDuplicates: true });
+    const panel = new FoQueryParentNode("Panel", root.root);
+    root.appendParent(panel);
+    const host = document.body.appendChild(document.createElement("div"));
+    onTestFinished(() => {
+      root.dispose();
+      host.remove();
+    });
+    const shadow = host.attachShadow({ mode: "open" });
+    const a = shadow.appendChild(document.createElement("button"));
+    const b = shadow.appendChild(document.createElement("button"));
+    panel.bindRegion(host);
+    a.focus();
+    b.focus();
+    await Promise.resolve();
+    expect(panel.history()).toEqual([b, a]);
+    expect(panel.node.lastFocusedElement?.deref()).toBe(b);
+    root.dispose();
+    a.focus();
+    expect(panel.history()).toEqual([b, a]);
+  });
+
+  it("keeps a pre-focused leaf visit across a read before parent attachment", () => {
+    const root = new FoQueryRootNode(window);
+    const parent = new FoQueryParentNode("Panel", root.root);
+    const button = mountButton();
+    button.focus();
+    parent.appendLeaf(new FoQueryLeafNode(["Item"], root.root), button);
+    expect(parent.history()).toEqual([]);
+    root.appendParent(parent);
+    expect(parent.history()).toEqual([button]);
+  });
+
+  it("recovers an already focused control after an intervening unbound history read", async () => {
+    const root = new FoQueryRootNode(window);
+    onTestFinished(() => root.dispose());
+    const parent = new FoQueryParentNode("Panel", root.root);
+    root.appendParent(parent);
+    const button = mountButton();
+    const unbind = parent.bindRegion(button);
+    button.focus();
+    await Promise.resolve();
+    expect(parent.history()).toEqual([button]);
+    unbind();
+    expect(parent.history()).toEqual([]);
+    parent.bindRegion(button);
+    expect(parent.history()).toEqual([button]);
+  });
+
   it("does not count reowned entries against capacity and tracks open shadow descendants", async () => {
     const root = new FoQueryRootNode(window, "Root", { historyLimit: 2 });
     const parent = new FoQueryParentNode("Panel", root.root);

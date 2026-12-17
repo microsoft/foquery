@@ -13,50 +13,75 @@ import { useFoQuery } from "./use-foquery";
 import { RequestStatus } from "foquery";
 
 describe("FoQueryParent", () => {
-  it("preserves direct history across nested autofocus and follows replacement refs", () => {
-    const container = document.body.appendChild(document.createElement("div"));
-    const root = createRoot(container);
-    const ref = React.createRef<HTMLDivElement>();
-    let ctx: FoQueryContextProps | undefined;
-    function App({ version }: { version: number }) {
-      ctx = React.useContext(FoQueryContext);
-      return (
-        <FoQueryParent name="Chat" historyLimit={1}>
-          <button>Composer</button>
-          {version > 0 && (
-            <FoQueryParent name="Messages" elementRef={ref}>
-              <div key={version} ref={ref}>
-                <input autoFocus />
-              </div>
-            </FoQueryParent>
-          )}
-        </FoQueryParent>
-      );
-    }
-    const render = (version: number) =>
-      flushSync(() =>
-        root.render(
-          <React.StrictMode>
-            <FoQueryProvider window={window}>
-              <App version={version} />
-            </FoQueryProvider>
-          </React.StrictMode>,
-        ),
-      );
-    try {
-      render(0);
-      const button = container.querySelector("button")!;
-      button.focus();
-      for (const version of [1, 2]) {
-        render(version);
-        expect(ctx!.history("//Chat")).toEqual([button]);
-        expect(ctx!.history("//Messages")).toEqual([ref.current!.firstChild]);
+  it.each([
+    ["none", true],
+    ["onFocus", false],
+    ["onFocus", true],
+    ["layout", false],
+    ["layout", true],
+  ] as const)(
+    "preserves direct history across nested autofocus and replacement refs (read: %s, StrictMode: %s)",
+    (phase, strict) => {
+      const container = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(container);
+      const ref = React.createRef<HTMLDivElement>();
+      let chat: FoQueryContextProps | undefined;
+      let reads = 0;
+      function read() {
+        reads++;
+        chat!.history();
       }
-    } finally {
-      root.unmount();
-      container.remove();
-    }
-  });
+      function Message() {
+        React.useLayoutEffect(() => {
+          if (phase === "layout") read();
+        }, []);
+        return <input autoFocus onFocus={phase === "onFocus" ? read : undefined} />;
+      }
+      function Contents({ version }: { version: number }) {
+        chat = React.useContext(FoQueryContext);
+        return (
+          <>
+            <button>Composer</button>
+            {version > 0 && (
+              <FoQueryParent name="Messages" elementRef={ref}>
+                <div key={version} ref={ref}>
+                  <Message />
+                </div>
+              </FoQueryParent>
+            )}
+          </>
+        );
+      }
+      const Mode = strict ? React.StrictMode : React.Fragment;
+      const render = (version: number) =>
+        flushSync(() =>
+          root.render(
+            <Mode>
+              <FoQueryProvider window={window}>
+                <FoQueryParent name="Chat" historyLimit={1}>
+                  <Contents version={version} />
+                </FoQueryParent>
+              </FoQueryProvider>
+            </Mode>,
+          ),
+        );
+      try {
+        render(0);
+        const editor = container.querySelector("button")!;
+        editor.focus();
+        for (const version of [1, 2]) {
+          reads = 0;
+          render(version);
+          if (phase !== "none") expect(reads).toBeGreaterThan(0);
+          expect(chat!.history()).toEqual([editor]);
+          expect(chat!.history("./Messages")).toEqual([ref.current!.firstChild]);
+        }
+      } finally {
+        root.unmount();
+        container.remove();
+      }
+    },
+  );
 
   it("preserves existing refs across renders and tracks initial focus", () => {
     const ref = React.createRef<HTMLDivElement>();
@@ -637,6 +662,47 @@ describe("FoQueryParent", () => {
       render("New", "./Second");
       await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
       expect(document.activeElement).toBe(container.lastElementChild);
+    } finally {
+      root.unmount();
+      container.remove();
+    }
+  });
+
+  it("waits for existing leaves to transfer an alias when the focus prop changes", async () => {
+    let context: FoQueryContextProps | undefined;
+    function Item({ name, selected }: { name: string; selected: boolean }) {
+      const ref = useFoQuery<HTMLButtonElement>(selected ? [name, "Selected"] : [name]);
+      return <button ref={ref}>{name}</button>;
+    }
+    function App({ ready }: { ready: boolean }) {
+      context = React.useContext(FoQueryContext);
+      return (
+        <FoQueryParent name="Panel" focus={ready ? "./Selected" : "./Loading"}>
+          <Item name="B" selected={ready} />
+          <Item name="A" selected={!ready} />
+        </FoQueryParent>
+      );
+    }
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const render = (ready: boolean) =>
+      flushSync(() =>
+        root.render(
+          <FoQueryProvider window={window}>
+            <App ready={ready} />
+          </FoQueryProvider>,
+        ),
+      );
+    try {
+      render(false);
+      const request = context!.requestFocus("//Panel", { timeout: 1000 });
+      expect(request.status).toBe(RequestStatus.Waiting);
+      render(true);
+      await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+      expect(context!.query("//Panel/Selected")[0].foQueryLeafNode!.element).toBe(
+        container.firstChild,
+      );
+      expect(document.activeElement).toBe(container.firstChild);
     } finally {
       root.unmount();
       container.remove();

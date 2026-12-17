@@ -176,10 +176,11 @@ export function recordLeafFocus(
   const element = leaf.element;
   if (!element || element.ownerDocument !== root.window.document) return;
   const target = focusedElementWithin(element) ?? element;
-  const alreadyRecorded = attaching && leaf.parent?.lastFocusedElement?.deref() === target;
+  const bindings = ownership(root);
+  bindings.observeShadow(target);
+  const alreadyRecorded = attaching && leaf.parent && bindings.hasVisit(leaf.parent, target);
   recordFocus(leaf, target);
   if (leaf.parent && !alreadyRecorded) {
-    const bindings = ownership(root);
     // React can attach an auto-focused leaf before its containing subtree.
     const owner =
       leaf.parent.xmlElement.getRootNode() === root.xmlDoc ? bindings.find(target) : leaf.parent;
@@ -194,6 +195,8 @@ export function hasFocusWithin(el: HTMLElement): boolean {
 function focusedElementWithin(el: HTMLElement): Element | undefined {
   // A detached element's root node is not a Document/ShadowRoot and has no activeElement.
   const rootNode = el.getRootNode() as Partial<DocumentOrShadowRoot>;
-  const active = rootNode.activeElement;
-  return active && el.contains(active) ? active : undefined;
+  let active = rootNode.activeElement;
+  if (!active || !el.contains(active)) return undefined;
+  while (active.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active;
 }

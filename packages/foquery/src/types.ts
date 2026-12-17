@@ -42,7 +42,11 @@ export interface ParentNode extends HistoryOptions {
   lastFocusedElement?: WeakRef<Element>;
   /** @internal Supplied by the optional iframe entry point, not the core runtime. */
   createFrameDelegation?: typeof import("./iframe-delegation.js").createFrameDelegation;
-  iframeDelegateFocus?: (xpath: string, options?: RequestFocusOptions) => DelegatedRequest;
+  iframeDelegateFocus?: (
+    xpath: string,
+    options?: RequestFocusOptions,
+    nodeId?: string,
+  ) => DelegatedRequest;
 }
 
 export interface RootNode extends ParentNode {
@@ -69,6 +73,7 @@ export interface RemoteFrameRef {
   frameId: string;
   targetOrigin: string;
   childXPath: string;
+  nodeId?: string;
   leaf: boolean;
   lastFocused: number | undefined;
 }
@@ -123,6 +128,8 @@ export interface Request {
 /** A request forwarded to another frame; `cancelReason` is the other frame's reason. */
 export interface DelegatedRequest extends Request {
   readonly cancelReason?: CancelReason;
+  /** Ask the child to stop, leaving the result pending until it answers. */
+  withdraw?(): void;
 }
 
 export type RequestStatus = 1 | 2 | 3 | 4 | 5;

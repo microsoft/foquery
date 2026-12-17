@@ -15,12 +15,10 @@ export function useFoQuery<T extends HTMLElement>(
   const elementRef = useRef<T | null>(null);
   const namesRef = useRef(names);
   const focusRef = useRef(focus);
-  const contextRef = useRef(foQueryContextProps);
 
   // Keep refs current without triggering re-renders or side effects during render
   namesRef.current = names;
   focusRef.current = focus;
-  contextRef.current = foQueryContextProps;
 
   // Update mutable leaf properties in commit phase when names/focus change
   useLayoutEffect(() => {
@@ -33,61 +31,43 @@ export function useFoQuery<T extends HTMLElement>(
     leafNode.rename(names);
   }, [focus, names]);
 
-  // Cleanup on unmount. The re-attach covers effect-only remounts (React 18 StrictMode), where
-  // the cleanup runs and the effect re-runs without the ref callback being called again.
-  useLayoutEffect(() => {
-    const element = elementRef.current;
-    const context = contextRef.current;
-    if (element && context && !leafNodeRef.current) {
-      const leafNode = new FoQueryLeafNode(namesRef.current, context.root, focusRef.current);
-      context.appendLeaf(leafNode, element);
-      leafNodeRef.current = leafNode;
-    }
-
-    return () => {
-      leafNodeRef.current?.remove();
-      leafNodeRef.current = null;
-    };
-  }, []);
-
   const refCallback = useCallback(
     (element: T | null) => {
-      const currentElement = elementRef.current;
-      const currentLeafNode = leafNodeRef.current;
+      const current = leafNodeRef.current;
+      if (
+        current &&
+        elementRef.current === element &&
+        current.leaf.parent === foQueryContextProps?.node
+      )
+        return;
 
-      // Element removed
-      if (!element && currentElement) {
-        currentLeafNode?.remove();
-        leafNodeRef.current = null;
-      }
-
-      // Element added or changed
-      if (element && foQueryContextProps) {
-        if (currentLeafNode) {
-          if (
-            element !== currentElement ||
-            currentLeafNode.leaf.parent !== foQueryContextProps.node
-          ) {
-            currentLeafNode.remove();
-            leafNodeRef.current = null;
-          }
-        }
-
-        if (!leafNodeRef.current) {
-          const leafNode = new FoQueryLeafNode(
-            namesRef.current,
-            foQueryContextProps.root,
-            focusRef.current,
-          );
-          foQueryContextProps.appendLeaf(leafNode, element);
-          leafNodeRef.current = leafNode;
-        }
-      }
-
+      // Both remove and append notify synchronously. A nested ref call takes precedence.
       elementRef.current = element;
+      leafNodeRef.current = null;
+      current?.remove();
+      if (!element || !foQueryContextProps || elementRef.current !== element || leafNodeRef.current)
+        return;
+
+      const leaf = new FoQueryLeafNode(
+        namesRef.current,
+        foQueryContextProps.root,
+        focusRef.current,
+      );
+      leafNodeRef.current = leaf;
+      foQueryContextProps.appendLeaf(leaf, element);
     },
     [foQueryContextProps],
   );
+
+  // React 18 StrictMode can re-run effects without re-running the ref callback.
+  useLayoutEffect(() => {
+    if (elementRef.current && !leafNodeRef.current) refCallback(elementRef.current);
+    return () => {
+      const current = leafNodeRef.current;
+      leafNodeRef.current = null;
+      current?.remove();
+    };
+  }, [refCallback]);
 
   return refCallback;
 }

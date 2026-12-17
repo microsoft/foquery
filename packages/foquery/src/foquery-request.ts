@@ -6,7 +6,7 @@ import * as Types from "./types.js";
 import { RequestStatus } from "./consts.js";
 import { hasFocusWithin, recordLeafFocus } from "./foquery-leaf-node.js";
 import { compareFocusRecency, getFocusOrder, recordFocus } from "./focus-history.js";
-import { ownership } from "./dom-ownership.js";
+import { composedContains, ownership } from "./dom-ownership.js";
 import { generateXPathSimplifications } from "./xpath-utils.js";
 import { evaluateRequestXPath } from "./xpath-eval.js";
 import { reportError } from "./report-error.js";
@@ -18,6 +18,8 @@ const CHECK_INTERVAL = 50;
 interface FoQueryRequestInternalOptions {
   skipAppCoordination?: boolean;
   root?: Types.RootNode;
+  acceptMatch?: (element: Types.FoQueryXmlElement) => boolean;
+  onOwnFocus?: (active: boolean) => void;
 }
 
 class AppFocusCoordinator {
@@ -103,6 +105,8 @@ export class FoQueryRequest implements Types.Request {
   >();
   #simplifications: string[][] | undefined;
   #previousPartialDepth = -1;
+  #previousPartialPath?: string;
+  #acceptMatch?: FoQueryRequestInternalOptions["acceptMatch"];
   #pendingProgressiveFlushTimerId: ReturnType<typeof setTimeout> | undefined;
   #timeoutId: ReturnType<typeof setTimeout> | undefined;
   #unsubscribe: (() => void) | undefined;
@@ -111,7 +115,11 @@ export class FoQueryRequest implements Types.Request {
   #clearOwnFocus: (() => void) | undefined;
   #hasPendingStringFocus = false;
   #waitingForConnection = false;
-  #historyOwners = new WeakMap<Element, Types.ParentNode>();
+  #historyMatches = new WeakMap<
+    Element,
+    { owner: Types.ParentNode; context: Types.ParentNode; xpath: string }
+  >();
+  #arbiterFallbacks: Types.FoQueryXmlElement[] = [];
   #pollTimerId: ReturnType<typeof setInterval> | undefined;
   #pollFallbacks: Types.FoQueryXmlElement[] | undefined;
   #inCallback = false;
@@ -139,6 +147,7 @@ export class FoQueryRequest implements Types.Request {
       internalOptions?.root ?? ("subscribe" in node ? (node as Types.RootNode) : findRoot(node));
     this.#focusOptions = options?.focusOptions;
     this.#requestFocusOptions = options;
+    this.#acceptMatch = internalOptions?.acceptMatch;
 
     this.promise = new Promise((resolve) => {
       this.#resolve = (status: Types.RequestStatus, cancelReason?: Types.CancelReason) => {
@@ -182,6 +191,8 @@ export class FoQueryRequest implements Types.Request {
       }, options.timeout);
     }
 
+    // A replacement can wait for the previous transaction to finish.
+    this.#listenForInteraction(internalOptions?.onOwnFocus);
     if (internalOptions?.skipAppCoordination) {
       this.start();
     } else {
@@ -197,8 +208,10 @@ export class FoQueryRequest implements Types.Request {
     this.#unsubscribe = this._root.subscribe(() => {
       this.#matchPath();
     });
+    this.#matchPath();
+  }
 
-    // Cancel on user interaction (click or focus movement not caused by this request)
+  #listenForInteraction(onOwnFocus?: (active: boolean) => void): void {
     const doc = this._root.window.document;
     let ownFocus = false;
     const cancelHandler = (e: Event) => {
@@ -218,9 +231,11 @@ export class FoQueryRequest implements Types.Request {
     };
     this.#markOwnFocus = () => {
       ownFocus = true;
+      onOwnFocus?.(true);
     };
     this.#clearOwnFocus = () => {
       ownFocus = false;
+      onOwnFocus?.(false);
     };
     doc.addEventListener("focusin", cancelHandler, true);
     doc.addEventListener("mousedown", cancelHandler, true);
@@ -228,8 +243,6 @@ export class FoQueryRequest implements Types.Request {
       doc.removeEventListener("focusin", cancelHandler, true);
       doc.removeEventListener("mousedown", cancelHandler, true);
     };
-
-    this.#matchPath();
   }
 
   public cancel(reason: Types.CancelReason = "api") {
@@ -251,6 +264,7 @@ export class FoQueryRequest implements Types.Request {
       });
     }
     this.#focusSources.clear();
+    this.#acceptMatch = undefined;
     this.#unsubscribe?.();
     this.#unsubscribe = undefined;
 
@@ -286,7 +300,7 @@ export class FoQueryRequest implements Types.Request {
 
   #matchPath(polling = false): void {
     // Cleanup runs asynchronously after resolution; ignore tree changes in between.
-    if (!this.#resolve) return;
+    if (!this.#resolve || this.#delegation?.superseded) return;
 
     // A callback can modify the tree synchronously. Invalidate the old candidates, but
     // don't re-enter the callback or spin on repeated mutations.
@@ -301,11 +315,14 @@ export class FoQueryRequest implements Types.Request {
     this.#pollFallbacks = undefined;
 
     this.#waitingForConnection = false;
-    const matchedElements = this.#query(this.xpath, this.#contextNode);
+    const matches = this.#query(this.xpath, this.#contextNode);
+    const matchedElements = this.#acceptMatch ? matches.filter(this.#acceptMatch) : matches;
     this.#hasPendingStringFocus = false;
     const candidates = this.#collectCandidates(matchedElements);
 
     const winner = this.#arbitrate(this._root, candidates);
+    for (const fallback of this.#arbiterFallbacks) candidates.push(fallback);
+    this.#arbiterFallbacks.length = 0;
     this.#delegation?.reconcile(winner?.foQueryRemoteFrameRef);
 
     if (!this.diagnostics) {
@@ -391,7 +408,10 @@ export class FoQueryRequest implements Types.Request {
           xpath: bestXpath,
           timestamp: now,
         });
-      } else if (bestDepth !== this.#previousPartialDepth) {
+      } else if (
+        bestDepth !== this.#previousPartialDepth ||
+        bestXpath !== this.#previousPartialPath
+      ) {
         this.diagnostics.events.push({
           type: "partial-match",
           xpath: bestXpath,
@@ -399,6 +419,11 @@ export class FoQueryRequest implements Types.Request {
         });
       }
       this.#previousPartialDepth = bestDepth;
+      this.#previousPartialPath = bestXpath;
+      // An unindexed partial can disappear without a tree or focus event.
+      if (bestDepth > 0 && /^\s*history\s*\(/.test(bestXpath)) {
+        this.#rematchTimer ??= setTimeout(() => this.#matchPath(), CHECK_INTERVAL);
+      }
     } else if (this.#previousPartialDepth >= 0) {
       this.diagnostics.events.push({
         type: "lost-match",
@@ -429,7 +454,11 @@ export class FoQueryRequest implements Types.Request {
       if (xmlElement.ownerDocument !== this._root.xmlDoc) {
         const owner = ownership(this._root).find(xmlElement);
         if (owner && typeof (xmlElement as HTMLElement).focus === "function") {
-          this.#historyOwners.set(xmlElement, owner);
+          this.#historyMatches.set(xmlElement, {
+            owner,
+            context: fallbackParent ?? this.#contextNode,
+            xpath: fallbackParent?.focus ?? this.xpath,
+          });
           this.#focusSources.set(xmlElement, fallbackParent ?? owner);
           candidates.push(xmlElement);
         }
@@ -472,14 +501,10 @@ export class FoQueryRequest implements Types.Request {
         if (subCandidates.length === 0) {
           // String focus didn't match yet — children may mount later
           this.#hasPendingStringFocus = true;
+        } else if (subCandidates.length > 1 && parentNode.arbiter) {
+          candidates.push(this.#parentChoice(parentNode, subCandidates));
         } else {
-          if (subCandidates.length > 1 && parentNode.arbiter) {
-            candidates.push(this.#arbitrate(parentNode, subCandidates));
-          } else {
-            for (const c of subCandidates) {
-              candidates.push(c);
-            }
-          }
+          for (const c of subCandidates) candidates.push(c);
         }
       }
     }
@@ -489,8 +514,36 @@ export class FoQueryRequest implements Types.Request {
     return candidates;
   }
 
+  // Only the preferred child competes in the outer arbitration. Keep the rest for polling.
+  #parentChoice(parent: Types.ParentNode, candidates: Types.FoQueryXmlElement[]) {
+    const preferred = this.#arbitrate(parent, candidates);
+    for (const other of candidates) {
+      if (other !== preferred) this.#arbiterFallbacks.push(other);
+    }
+    return preferred;
+  }
+
+  #focusRegisteredLeaf(leaf: Types.LeafNode): boolean {
+    const el = leaf.element;
+    if (!el?.isConnected || el.ownerDocument !== this._root.window.document) return false;
+    const previousFocus = getFocusOrder(leaf);
+    const alreadyFocused = hasFocusWithin(el);
+    if (!this.#passesAllChecks(leaf, el) || !this.#tryFocusLeaf(leaf, el)) return false;
+    // Background documents can change activeElement without a focusin event.
+    if (
+      !alreadyFocused &&
+      leaf.parent &&
+      getFocusOrder(leaf) === previousFocus &&
+      hasFocusWithin(el)
+    ) {
+      recordLeafFocus(leaf, this._root);
+    }
+    return true;
+  }
+
   /** Returns true when focus succeeded or was handed off to a frame. */
   #focusCandidate(xmlElement: Types.FoQueryXmlElement, polling = false): boolean {
+    if (this.#delegation?.superseded) return false;
     const remote = xmlElement.foQueryRemoteFrameRef;
     const leaf = xmlElement.foQueryLeafNode;
     let ready: boolean;
@@ -498,18 +551,10 @@ export class FoQueryRequest implements Types.Request {
       ready = this.#focusHistoryTarget(xmlElement as HTMLElement);
     } else if (remote) {
       const frame = remote.iframeElement.deref();
-      if (!frame?.isConnected) return false;
-      ready = this.#passesAllChecks(remote.iframeParentNode, frame);
+      ready = !!frame?.isConnected && this.#passesAllChecks(remote.iframeParentNode, frame);
+      if (!ready || this.#rematchTimer !== undefined) this.#delegation?.reconcile(undefined);
     } else if (leaf) {
-      const el = leaf.element;
-      if (!el?.isConnected || el.ownerDocument !== this._root.window.document) return false;
-      const previousFocus = getFocusOrder(leaf);
-      ready = this.#passesAllChecks(leaf, el) && this.#tryFocusLeaf(leaf, el);
-      // Background documents can update activeElement without delivering focusin.
-      // Record only verified focus, without replaying events to application listeners.
-      if (ready && leaf.parent && getFocusOrder(leaf) === previousFocus && hasFocusWithin(el)) {
-        recordLeafFocus(leaf, this._root);
-      }
+      ready = this.#focusRegisteredLeaf(leaf);
     } else {
       return false;
     }
@@ -541,21 +586,29 @@ export class FoQueryRequest implements Types.Request {
 
   #focusHistoryTarget(el: HTMLElement): boolean {
     const bindings = ownership(this._root);
-    const owner = bindings.find(el);
-    if (!el.isConnected || !owner || owner !== this.#historyOwners.get(el)) return false;
+    const match = this.#historyMatches.get(el);
+    if (!match) return false;
+    const { owner, context, xpath } = match;
+    const current = () => bindings.find(el) === owner && this.#query(xpath, context).includes(el);
+    if (!el.isConnected || !current()) return false;
     // Honor registered checks and focus overrides, but restore a focused descendant itself.
     let leaf: Types.LeafNode | undefined;
     for (const candidate of owner.leafs) {
       const container = candidate.element;
-      if (container?.contains(el) && (!leaf || leaf.element?.contains(container))) {
+      if (
+        container &&
+        composedContains(container, el) &&
+        (!leaf || composedContains(leaf.element, container))
+      ) {
         leaf = candidate;
       }
     }
     const previousFocus = getFocusOrder(owner);
-    if (!this.#passesAllChecks(leaf ?? owner, el)) return false;
+    if (!this.#passesAllChecks(leaf ?? owner, el, current)) return false;
     const exact = leaf?.element === el ? leaf : undefined;
-    if (!this.#tryFocusLeaf(exact, el)) return false;
-    if (getFocusOrder(owner) === previousFocus && hasFocusWithin(el)) {
+    const alreadyFocused = hasFocusWithin(el);
+    if (!this.#tryFocusLeaf(exact, el, current)) return false;
+    if (!alreadyFocused && getFocusOrder(owner) === previousFocus && hasFocusWithin(el)) {
       if (exact) recordLeafFocus(exact, this._root);
       else {
         recordFocus(owner, el);
@@ -565,13 +618,24 @@ export class FoQueryRequest implements Types.Request {
     return true;
   }
 
-  #passesAllChecks(node: Types.LeafNode | Types.ParentNode, el: HTMLElement): boolean {
+  #passesAllChecks(
+    node: Types.LeafNode | Types.ParentNode,
+    el: HTMLElement,
+    currentMatch?: () => boolean,
+  ): boolean {
     for (let current: typeof node | undefined = node; current; current = current.parent) {
       const checks = current.checkCallbacks;
       if (!checks.size) continue;
       // A check can unregister and register itself without extending this iteration.
       for (const cb of [...checks]) {
-        if (checks.has(cb) && !this.#runCheck(cb, el)) return false;
+        if (!checks.has(cb)) continue;
+        if (
+          !this.#runCheck(cb, el) ||
+          !el.isConnected ||
+          el.ownerDocument !== this._root.window.document ||
+          (currentMatch && !currentMatch())
+        )
+          return false;
       }
     }
     return true;
@@ -617,7 +681,11 @@ export class FoQueryRequest implements Types.Request {
   }
 
   /** Failed focus attempts are retried like failing checks. */
-  #tryFocusLeaf(leaf: Types.LeafNode | undefined, el: HTMLElement): boolean {
+  #tryFocusLeaf(
+    leaf: Types.LeafNode | undefined,
+    el: HTMLElement,
+    currentMatch?: () => boolean,
+  ): boolean {
     if (!this.#resolve || !el.isConnected || el.ownerDocument !== this._root.window.document)
       return false;
     try {
@@ -629,7 +697,13 @@ export class FoQueryRequest implements Types.Request {
         const focus = leaf.focus;
         if (this.#callUserCallback(focus, false, () => focus.call(leaf))) return true;
         // A callback can cancel this request or start a superseding one.
-        if (!this.#resolve) return false;
+        if (
+          !this.#resolve ||
+          !el.isConnected ||
+          el.ownerDocument !== this._root.window.document ||
+          (currentMatch && !currentMatch())
+        )
+          return false;
       }
       this.#markOwnFocus?.();
       return this.#callUserCallback(el.focus, false, () => {

@@ -3,6 +3,8 @@
  * Licensed under the MIT License.
  */
 import * as Types from "./types.js";
+import { FoQueryRequest } from "./foquery-request.js";
+import { evaluateXPath } from "./xpath-eval.js";
 import {
   connectChildFrame,
   createFrameId,
@@ -41,6 +43,7 @@ interface DevtoolsSerializedFoQueryNode extends SerializedFoQueryNode {
 interface DevtoolsRemoteMetadata {
   activeElement?: SerializedDevtoolsActiveElement;
   frameKey?: string;
+  getContext?: typeof getRemoteContext;
 }
 
 interface DevtoolsFrameWindow extends Window {
@@ -135,12 +138,39 @@ function storeRemoteNodeDevtoolsMetadata(
   snapshot: DevtoolsSerializedFoQueryNode,
 ): void {
   const devtoolsXmlElement = xmlElement as DevtoolsXmlElement;
-  if (snapshot.devtoolsActiveElement || snapshot.devtoolsFrameKey) {
+  if (snapshot.type === "parent" || snapshot.devtoolsActiveElement || snapshot.devtoolsFrameKey) {
     devtoolsXmlElement[FOQUERY_IFRAME_DEVTOOLS_METADATA_KEY] = {
       activeElement: snapshot.devtoolsActiveElement,
       frameKey: snapshot.devtoolsFrameKey,
+      getContext: snapshot.type === "parent" ? getRemoteContext : undefined,
     };
   }
+}
+
+function getRemoteContext(element: Types.FoQueryXmlElement): Types.ParentNode {
+  const { iframeParentNode, frameId, nodeId, childXPath } = element.foQueryRemoteFrameRef!;
+  const context: Types.ParentNode = {
+    ...iframeParentNode,
+    // Requests can outlive the imported XML snapshot. Keep the same owning frame and
+    // parent for each rematch, leaving the context detached if the parent disappeared.
+    get xmlElement() {
+      if (element.isConnected) return element;
+      return (
+        iframeParentNode.query(".//*").find((candidate) => {
+          const ref = candidate.foQueryRemoteFrameRef;
+          return (
+            ref?.iframeParentNode === iframeParentNode &&
+            !ref.leaf &&
+            ref.frameId === frameId &&
+            (nodeId === undefined ? ref.childXPath === childXPath : ref.nodeId === nodeId)
+          );
+        }) ?? element
+      );
+    },
+    query: (xpath) => evaluateXPath(element.ownerDocument, context.xmlElement, xpath),
+    requestFocus: (xpath) => new FoQueryRequest(xpath, context),
+  };
+  return context;
 }
 
 function getDevtoolsRemoteMetadata(

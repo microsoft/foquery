@@ -39,22 +39,21 @@ export function createFrameDelegation(
   }
 
   function reconcile(remote: Types.RemoteFrameRef | undefined) {
-    if (!pending) return;
+    if (!pending || handoff !== undefined) return;
     // Snapshots replace refs, but don't restart a handoff to the same endpoint.
     // Different iframe nodes can announce the same frameId.
     if (
       remote &&
       target?.iframeParentNode === remote.iframeParentNode &&
       target.frameId === remote.frameId &&
+      target.nodeId === remote.nodeId &&
       target.childXPath === remote.childXPath
     ) {
       target = remote;
       return;
     }
-    const superseded = handoff !== undefined;
     pending.cancel();
     clear();
-    if (superseded) resolve(RequestStatus.Canceled, "superseded");
   }
 
   return {
@@ -63,11 +62,17 @@ export function createFrameDelegation(
     get waiting() {
       return pending?.status === RequestStatus.Waiting;
     },
+    get superseded() {
+      return handoff !== undefined;
+    },
     ownsFocus(element: EventTarget | null) {
       return !!element && target?.iframeElement.deref() === element;
     },
     supersede(timeoutMs: number) {
+      // Revoke permission now, not when the next request is already starting.
+      // A result already in flight can still confirm successful focus.
       handoff ??= setTimeout(() => resolve(RequestStatus.Canceled, "superseded"), timeoutMs);
+      pending?.withdraw?.();
     },
     dispose() {
       pending?.cancel();
@@ -85,7 +90,7 @@ export function createFrameDelegation(
       if (pending) return;
 
       const childWindow = frame.contentWindow;
-      const request = delegate(remote.childXPath, options);
+      const request = delegate(remote.childXPath, options, remote.nodeId);
       pending = request;
       target = remote;
       // A detached frame can't answer, and DOM removal doesn't change the logical tree.

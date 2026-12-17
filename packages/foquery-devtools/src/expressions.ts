@@ -5,6 +5,8 @@
 
 export const DEVTOOLS_BRIDGE_VERSION = 2;
 
+export type ParentId = number | string;
+
 export function serializeTreeExpression(globalName: string): string {
   return `(function() {
     var inst = window[${JSON.stringify(globalName)}];
@@ -91,6 +93,9 @@ export function nodeIdSnippet(): string {
       }
       return id;
     }
+    function remoteParentId(ref) {
+      return JSON.stringify([nodeId(ref.iframeParentNode), ref.frameId, ref.nodeId ?? ref.childXPath]);
+    }
   `;
 }
 
@@ -104,6 +109,7 @@ export function serializeElSnippet(): string {
         var ref = el.foQueryRemoteFrameRef;
         return {
           type: ref.leaf ? "leaf" : "parent", name: el.tagName, lastFocused: ref.lastFocused,
+          parentId: !ref.leaf && el.__FOQUERY_IFRAME_DEVTOOLS_METADATA__?.getContext ? remoteParentId(ref) : undefined,
           remoteParentId: nodeId(ref.iframeParentNode), remoteFrameId: ref.frameId, remoteXPath: ref.childXPath
         };
       } else if (el.foQueryLeafNode) {
@@ -118,7 +124,23 @@ export function serializeElSnippet(): string {
 }
 
 /** Requires nodeIdSnippet(); defines `contextNode`. */
-export function findParentByIdSnippet(globalName: string, parentId: number): string {
+export function findParentByIdSnippet(globalName: string, parentId: ParentId): string {
+  if (typeof parentId === "string") {
+    return `
+      var contextNode = null;
+      var stack = [window[${JSON.stringify(globalName)}].root.xmlElement];
+      while (stack.length) {
+        var el = stack.pop();
+        var ref = el.foQueryRemoteFrameRef;
+        if (ref && !ref.leaf && !ref.unavailable && ref.iframeElement.deref()?.isConnected &&
+            remoteParentId(ref) === ${JSON.stringify(parentId)}) {
+          contextNode = el.__FOQUERY_IFRAME_DEVTOOLS_METADATA__?.getContext?.(el);
+          break;
+        }
+        Array.prototype.forEach.call(el.children, function(child) { stack.push(child); });
+      }
+    `;
+  }
   return `
     var contextNode = null;
     function findParentById(node) {
@@ -154,7 +176,7 @@ export function findLeafByIdSnippet(globalName: string, leafId: number): string 
 export function queryXPathExpression(
   globalName: string,
   xpath: string,
-  parentId: number | null,
+  parentId: ParentId | null,
 ): string {
   const contextSetup =
     parentId !== null
@@ -193,7 +215,7 @@ function nativeSelector(xpath: string): string {
 export function focusExpression(
   globalName: string,
   xpath: string,
-  parentId: number | null,
+  parentId: ParentId | null,
 ): string {
   const contextSetup =
     parentId !== null

@@ -21,7 +21,7 @@ export interface FoQueryDOMParentBinding {
   remove(): void;
 }
 
-type Binding = FoQueryDOMParentBinding | FoQueryDOMLeaf;
+export type Binding = FoQueryDOMParentBinding | FoQueryDOMLeaf;
 type BoundNode = Types.ParentNode | Types.LeafNode;
 type Target = FoQueryDOMRoot | FoQueryDOMParent;
 

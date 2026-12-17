@@ -4,6 +4,7 @@
  */
 import {
   DEVTOOLS_BRIDGE_VERSION,
+  type ParentId,
   serializeTreeExpression,
   queryXPathExpression,
   focusExpression,
@@ -31,7 +32,7 @@ let queryDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let lastQueryMatchKeys: Set<string> = new Set();
 let lastQueryValid = false;
 let selectedParentName: string | null = null;
-let selectedParentId: number | null = null;
+let selectedParentId: ParentId | null = null;
 
 const HIGHLIGHT_KEY = "__FOQUERY_DEVTOOLS_HIGHLIGHT__";
 
@@ -78,7 +79,7 @@ interface DiagEl extends Partial<RemoteTarget> {
   name: string;
   lastFocused?: number;
   leafId?: number;
-  parentId?: number;
+  parentId?: ParentId;
 }
 
 interface DiagEvent {
@@ -218,24 +219,30 @@ function remoteElementResolverSnippet(globalName: string, target: RemoteTarget):
   `;
 }
 
-function remoteDevtoolsMessageExpression(
-  globalName: string,
-  target: RemoteTarget,
-  type: "devtools-highlight" | "devtools-clear-highlight",
-): string {
+function highlightRemoteElementExpression(globalName: string, target: RemoteTarget): string {
   return `(function() {
     ${remoteElementResolverSnippet(globalName, target)}
     var ref = remoteEl.foQueryRemoteFrameRef;
     var iframe = ref.iframeElement.deref();
     if (!iframe?.isConnected || !iframe.contentWindow) return;
 
-    iframe.contentWindow.postMessage({
+    ${clearHighlightExpression()};
+    var child = iframe.contentWindow;
+    var origin = ref.targetOrigin;
+    var message = {
       source: "foquery",
       version: 1,
-      type: ${JSON.stringify(type)},
+      type: "devtools-highlight",
       frameId: ref.frameId,
       xpath: ref.childXPath
-    }, ref.targetOrigin);
+    };
+    child.postMessage(message, origin);
+    // The path may no longer exist in the next imported snapshot.
+    window["${HIGHLIGHT_KEY}"] = {
+      cancel() {
+        child.postMessage({ ...message, type: "devtools-clear-highlight" }, origin);
+      }
+    };
   })()`;
 }
 
@@ -304,30 +311,32 @@ async function inspectRemoteElement(target: RemoteTarget): Promise<void> {
 
 // --- Tree rendering ---
 
+let highlightSource: HTMLElement | null = null;
+
+function clearHighlight(container: HTMLElement): void {
+  if (!highlightSource || !container.contains(highlightSource)) return;
+  highlightSource = null;
+  void evalInPage(clearHighlightExpression());
+}
+
+function bindHighlight(label: HTMLElement, expression: () => string): void {
+  label.addEventListener("mouseenter", () => {
+    highlightSource = label;
+    void evalInPage(expression());
+  });
+  label.addEventListener("mouseleave", () => clearHighlight(label));
+}
+
 function bindLeafActions(label: HTMLElement, node: DiagEl): void {
   if (node.type !== "leaf") return;
   if (node.leafId !== undefined) {
     const leafId = node.leafId;
-    label.addEventListener("mouseenter", () => {
-      void evalInPage(highlightElementExpression(globalNameInput.value, leafId));
-    });
-    label.addEventListener("mouseleave", () => {
-      void evalInPage(clearHighlightExpression());
-    });
+    bindHighlight(label, () => highlightElementExpression(globalNameInput.value, leafId));
     label.addEventListener("click", () => {
       void evalInPage(inspectElementExpression(globalNameInput.value, leafId));
     });
   } else if (isRemoteTarget(node)) {
-    label.addEventListener("mouseenter", () => {
-      void evalInPage(
-        remoteDevtoolsMessageExpression(globalNameInput.value, node, "devtools-highlight"),
-      );
-    });
-    label.addEventListener("mouseleave", () => {
-      void evalInPage(
-        remoteDevtoolsMessageExpression(globalNameInput.value, node, "devtools-clear-highlight"),
-      );
-    });
+    bindHighlight(label, () => highlightRemoteElementExpression(globalNameInput.value, node));
     label.addEventListener("click", () => {
       void inspectRemoteElement(node);
     });
@@ -364,7 +373,10 @@ function renderTree(node: SerializedNode, container: HTMLElement): void {
 
   bindLeafActions(label, node);
 
-  if (node.type === "parent") {
+  if (node.type === "parent" && node.parentId === undefined) {
+    label.setAttribute("aria-disabled", "true");
+    label.title = "Update the FoQuery runtime to use this remote parent as a query context.";
+  } else if (node.type === "parent") {
     label.addEventListener("click", () => {
       const deselecting = selectedParentId === node.parentId;
       selectParent(deselecting ? null : node.name, deselecting ? undefined : node);
@@ -407,11 +419,13 @@ function applyHighlights(): void {
 function applyParentSelection(): void {
   treeEl.querySelectorAll(".tree-parent.selected").forEach((el) => el.classList.remove("selected"));
   if (selectedParentId === null) return;
-  const el = treeEl.querySelector(`.tree-parent[data-parent-id="${selectedParentId}"]`);
+  const el = treeEl.querySelector(
+    `.tree-parent[data-parent-id="${CSS.escape(String(selectedParentId))}"]`,
+  );
   if (el) el.classList.add("selected");
 }
 
-function findSerializedNode(node: SerializedNode, parentId: number): SerializedNode | undefined {
+function findSerializedNode(node: SerializedNode, parentId: ParentId): SerializedNode | undefined {
   if (node.parentId === parentId) return node;
   if (node.children) {
     for (const child of node.children) {
@@ -529,6 +543,7 @@ function createDiagItem(el: DiagEl, extraClass?: string): HTMLElement {
 }
 
 function renderDiagnostics(diag: DiagnosticsResult): void {
+  clearHighlight(diagnosticsEl);
   diagnosticsEl.innerHTML = "";
 
   const startedAt = diag.startedAt ?? Date.now();
@@ -666,6 +681,7 @@ function clearQuery(): void {
 
 function clearRoot(): void {
   treeGeneration++;
+  clearHighlight(document.body);
   statusEl.className = "";
   treeEl.textContent = "";
   diagnosticsEl.textContent = "";
@@ -692,6 +708,8 @@ async function refreshTree(): Promise<void> {
     }
     if (tree) {
       statusEl.className = "connected";
+      // Removing a hovered label does not dispatch mouseleave.
+      clearHighlight(treeEl);
       treeEl.innerHTML = "";
       renderTree(tree, treeEl);
       applyHighlights();
@@ -823,6 +841,7 @@ function connect(): void {
 }
 
 function disconnect(): void {
+  clearHighlight(document.body);
   if (pollInterval) {
     clearInterval(pollInterval);
     pollInterval = null;
@@ -871,32 +890,11 @@ focusBtn.addEventListener("click", () => {
   void runFocus();
 });
 
-activeElementEl.addEventListener("mouseenter", () => {
-  if (isRemoteTarget(currentActiveElementInfo)) {
-    void evalInPage(
-      remoteDevtoolsMessageExpression(
-        globalNameInput.value,
-        currentActiveElementInfo,
-        "devtools-highlight",
-      ),
-    );
-    return;
-  }
-  void evalInPage(highlightActiveElementExpression());
-});
-activeElementEl.addEventListener("mouseleave", () => {
-  if (isRemoteTarget(currentActiveElementInfo)) {
-    void evalInPage(
-      remoteDevtoolsMessageExpression(
-        globalNameInput.value,
-        currentActiveElementInfo,
-        "devtools-clear-highlight",
-      ),
-    );
-    return;
-  }
-  void evalInPage(clearHighlightExpression());
-});
+bindHighlight(activeElementEl, () =>
+  isRemoteTarget(currentActiveElementInfo)
+    ? highlightRemoteElementExpression(globalNameInput.value, currentActiveElementInfo)
+    : highlightActiveElementExpression(),
+);
 activeElementEl.addEventListener("click", () => {
   if (isRemoteTarget(currentActiveElementInfo)) {
     void inspectRemoteElement(currentActiveElementInfo);

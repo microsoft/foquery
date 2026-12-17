@@ -7,6 +7,7 @@ import { FoQueryRootNode } from "foquery";
 import {
   type FoQueryDOMParent,
   type FoQueryDOMLeaf,
+  type Binding,
   appendLeaf,
   appendParent,
   elementBindings,
@@ -80,15 +81,23 @@ export class FoQueryDOMRoot {
     const bindings = rootBindings.get(this.root.xmlDoc)?.bindings;
     if (!bindings?.size) return;
     // Collect before notifying subscribers. An element's attributes only reflect its last binding.
-    const removed = [...(elementBindings.get(element)?.get(this.root.xmlDoc) ?? [])];
+    const removed: { element: Element; binding: Binding }[] = [];
+    const collect = (element: Element) => {
+      const entries = elementBindings.get(element)?.get(this.root.xmlDoc);
+      entries?.forEach((binding) => removed.push({ element, binding }));
+    };
+    collect(element);
     if (element.firstElementChild) {
       const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_ELEMENT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const entries = elementBindings.get(node as Element)?.get(this.root.xmlDoc);
-        if (entries) removed.push(...entries);
+        collect(node as Element);
       }
     }
-    for (let i = removed.length - 1; i >= 0; i--) removed[i].remove();
+    for (let i = removed.length - 1; i >= 0; i--) {
+      // A removal subscriber may have reinserted the next element.
+      const { element, binding } = removed[i];
+      if (!this.#element.contains(element)) binding.remove();
+    }
   }
 
   public getParentForElement(target: EventTarget | null): Types.ParentNode | undefined {

@@ -8,7 +8,7 @@ Compatible with React 17+ and React Concurrent Mode (StrictMode safe).
 
 ### FoQueryProvider
 
-Root provider. Creates the `FoQueryRootNode` and provides context to the tree. Changing `window` or `rootName` creates a new root and re-registers the mounted subtree. Replacing or unmounting the provider cancels pending requests on its old root.
+Root provider. Creates the `FoQueryRootNode` and provides context to the tree. Changing `window` or `rootName` creates a new root and re-registers the mounted subtree. Replacing or unmounting the provider cancels pending requests on its old root. History settings apply before children receive autofocus in the same commit.
 
 ```tsx
 <FoQueryProvider window={window} rootName="Root">
@@ -39,7 +39,7 @@ Props:
 - `name` — parent node name (becomes the XML element tag)
 - `elementRef` — optional DOM container ref. When provided, only that container and its descendants are automatically associated with this parent. A null `current` disables automatic binding until the container mounts.
 - `historyLimit`, `allowHistoryDuplicates` — override the provider's history settings for this parent
-- `focus` — optional string (relative XPath). When this parent is matched by a focus request, the XPath is evaluated to find focusable leaves underneath. Changing it re-evaluates pending focus requests.
+- `focus` — optional string (relative XPath). When this parent is matched by a focus request, the XPath is evaluated to find focusable leaves underneath. Changing it re-evaluates pending focus requests after descendants update their refs and leaf names.
 - `arbiter` — optional function to resolve multiple candidates under this parent's focus query
 
 Parents track focus even in controls without a `useFoQuery` registration. No wrapper elements are added. On React 19.3+, Fragment refs cover the DOM rendered by custom children. On earlier React versions, FoQuery binds direct native children (such as `<section>` and `<button>`) and preserves their existing refs. For a container rendered inside a custom component, pass the same ref to the parent and the container:

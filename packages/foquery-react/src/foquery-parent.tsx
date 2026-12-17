@@ -6,7 +6,12 @@ import * as React from "react";
 import { useCallback, useContext, useMemo, useLayoutEffect, useRef } from "react";
 import type { Types } from "foquery";
 import { FoQueryParentNode } from "foquery";
-import { FoQueryContext, FoQueryContextProps } from "./foquery-context.js";
+import {
+  deferNotifications,
+  FoQueryContext,
+  FoQueryContextProps,
+  publishNotifications,
+} from "./foquery-context.js";
 
 // Older React versions warn on Fragment refs. Keep their markup unchanged.
 const [major, minor] = React.version.split(".").map(Number);
@@ -65,6 +70,10 @@ export function FoQueryParent({
     };
   }, [coreNode, parentContext]);
 
+  useLayoutEffect(() => {
+    if (root && coreNode) publishNotifications(root, coreNode.node);
+  });
+
   const contextProps = useMemo<FoQueryContextProps | undefined>(() => {
     if (!coreNode || !parentContext) return undefined;
 
@@ -113,8 +122,8 @@ export function FoQueryParent({
   );
 }
 
-// Commit before the following siblings attach their refs, including on React 17.
-// A leaf registration can immediately resolve a pending request.
+// Install before the following siblings attach their refs, including on React 17.
+// Defer notifications until both the new options and descendant aliases are ready.
 function MatchingOptions({
   coreNode,
   context,
@@ -125,8 +134,12 @@ function MatchingOptions({
   allowHistoryDuplicates,
 }: FoQueryParentProps & { coreNode: FoQueryParentNode; context?: FoQueryContextProps }) {
   useLayoutEffect(() => {
-    coreNode.node.historyLimit = historyLimit;
-    coreNode.node.allowHistoryDuplicates = allowHistoryDuplicates;
+    const { node } = coreNode;
+    node.historyLimit = historyLimit;
+    node.allowHistoryDuplicates = allowHistoryDuplicates;
+    if (context && (node.name !== name || node.focus !== focus || node.arbiter !== arbiter)) {
+      deferNotifications(context.root, node);
+    }
     updateMatchingOptions(coreNode, name, focus, arbiter, context);
   }, [coreNode, name, focus, arbiter, context, historyLimit, allowHistoryDuplicates]);
   return null;

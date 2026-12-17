@@ -277,6 +277,10 @@ body {
   cursor: pointer;
 }
 
+.tree-parent > .tree-node-label[aria-disabled] {
+  cursor: not-allowed;
+}
+
 .tree-parent.selected > .tree-node-label {
   background: #264f78;
 }
