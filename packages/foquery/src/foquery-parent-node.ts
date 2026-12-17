@@ -3,40 +3,48 @@
  * Licensed under the MIT License.
  */
 import * as Types from "./types.js";
-import { FoQueryLeafNode, propagateFocus } from "./foquery-leaf-node.js";
+import { FoQueryLeafNode } from "./foquery-leaf-node.js";
+import { propagateFocus } from "./focus-history.js";
 import { FoQueryRequest } from "./foquery-request.js";
-import { evaluateXPath } from "./xpath-eval.js";
+import { evaluateXPath, queryHistory } from "./xpath-eval.js";
+import { ownership } from "./dom-ownership.js";
 
 export class FoQueryParentNode implements Types.FoQueryParentNode {
-  private _root: Types.RootNode;
-  private _attached = false;
-  private _xmlElement: Types.XmlElement;
+  #root: Types.RootNode;
+  #attached = false;
+  #xmlElement: Types.FoQueryXmlElement;
 
   public readonly node: Types.ParentNode;
+  public readonly history: Types.History = (...args) =>
+    queryHistory(this.#root, this.#xmlElement, ...args);
 
   public get xmlElement(): Element {
-    return this._xmlElement;
+    return this.#xmlElement;
   }
 
   constructor(
     name: string,
     root: Types.RootNode,
-    options?: {
+    options?: Types.HistoryOptions & {
       focus?: string;
-      arbiter?: (candidates: Types.XmlElement[]) => Types.XmlElement;
+      arbiter?: (candidates: Types.FoQueryXmlElement[]) => Types.FoQueryXmlElement;
     },
   ) {
-    this._root = root;
+    this.#root = root;
 
-    const xmlElement: Types.XmlElement = root.xmlDoc.createElement(name);
+    const xmlElement: Types.FoQueryXmlElement = root.xmlDoc.createElement(name);
     xmlElement.setAttribute("type", "parent");
 
-    this._xmlElement = xmlElement;
+    this.#xmlElement = xmlElement;
 
-    xmlElement.foQueryParentInst = this;
     xmlElement.foQueryParentNode = this.node = {
       xmlElement,
       name,
+      history: this.history,
+      query: (xpath) => this.query(xpath),
+      requestFocus: (xpath, options) => this.requestFocus(xpath, options),
+      historyLimit: options?.historyLimit,
+      allowHistoryDuplicates: options?.allowHistoryDuplicates,
       parent: undefined,
       children: new Set(),
       leafs: new Set(),
@@ -47,6 +55,10 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
     };
   }
 
+  public bindRegion(region: Element | ((target: Node) => boolean)): () => void {
+    return ownership(this.#root).bindRegion(this.node, region);
+  }
+
   public appendParent(child: FoQueryParentNode): void {
     child._attach(this.node);
   }
@@ -55,12 +67,12 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
     leaf._attach(this.node, element);
   }
 
-  public query(xpath: string): Types.XmlElement[] {
-    return evaluateXPath(this._root.xmlDoc, this._xmlElement, xpath);
+  public query(xpath: string): Types.FoQueryXmlElement[] {
+    return evaluateXPath(this.#root.xmlDoc, this.#xmlElement, xpath);
   }
 
   public requestFocus(xpath: string, options?: Types.RequestFocusOptions): FoQueryRequest {
-    return new FoQueryRequest(xpath, this.node, options, { root: this._root });
+    return new FoQueryRequest(xpath, this.node, options, { root: this.#root });
   }
 
   public registerCheck(callback: Types.CheckCallback): () => void {
@@ -77,55 +89,53 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
     if (this.node.name === name) return;
 
     // Throws on an invalid XML name before anything is changed.
-    const newXmlElement: Types.XmlElement = this._root.xmlDoc.createElement(name);
+    const newXmlElement: Types.FoQueryXmlElement = this.#root.xmlDoc.createElement(name);
     this.node.name = name;
     newXmlElement.setAttribute("type", "parent");
     if (this.node.lastFocused !== undefined) {
       newXmlElement.setAttribute("lastFocused", this.node.lastFocused.toString());
     }
     newXmlElement.foQueryParentNode = this.node;
-    newXmlElement.foQueryParentInst = this;
 
-    while (this._xmlElement.firstChild) {
-      newXmlElement.appendChild(this._xmlElement.firstChild);
+    while (this.#xmlElement.firstChild) {
+      newXmlElement.appendChild(this.#xmlElement.firstChild);
     }
 
-    if (this._xmlElement.parentNode) {
-      this._xmlElement.parentNode.replaceChild(newXmlElement, this._xmlElement);
+    if (this.#xmlElement.parentNode) {
+      this.#xmlElement.parentNode.replaceChild(newXmlElement, this.#xmlElement);
     }
 
-    delete this._xmlElement.foQueryParentNode;
-    delete this._xmlElement.foQueryParentInst;
-    this._xmlElement = newXmlElement;
+    delete this.#xmlElement.foQueryParentNode;
+    this.#xmlElement = newXmlElement;
     this.node.xmlElement = newXmlElement;
 
     this._initElementMetadata?.();
-    this._root.notify(this.node);
+    this.#root.notify(this.node);
   }
 
   /** @internal Called by parent's appendParent() or FoQueryRootNode.appendParent() */
   _attach(parent: Types.ParentNode): void {
-    if (this._attached) return;
-    if (parent.xmlElement.ownerDocument !== this._root.xmlDoc) {
+    if (parent.xmlElement.ownerDocument !== this.#root.xmlDoc) {
       throw new Error("Cannot attach a parent to another FoQuery root");
     }
+    if (this.#attached) return;
 
     // appendChild rejects cycles. Commit the logical links only after it succeeds.
-    parent.xmlElement.appendChild(this._xmlElement);
-    this._attached = true;
+    parent.xmlElement.appendChild(this.#xmlElement);
+    this.#attached = true;
 
     parent.children.add(this.node);
     this.node.parent = parent;
     // Children can receive focus before their parents mount (e.g. React autoFocus).
-    propagateFocus(this.node);
-    this._root.notify(this.node);
+    propagateFocus(this.node, this.node.lastFocusedElement);
+    this.#root.notify(this.node);
   }
 
   public remove(): void {
-    if (!this._attached) return;
-    this._attached = false;
+    if (!this.#attached) return;
+    this.#attached = false;
 
-    this._xmlElement.remove();
+    this.#xmlElement.remove();
 
     if (this.node.parent) {
       this.node.parent.children.delete(this.node);
@@ -133,6 +143,6 @@ export class FoQueryParentNode implements Types.FoQueryParentNode {
 
     this.node.parent = undefined;
 
-    this._root.notify(this.node, true);
+    this.#root.notify(this.node, true);
   }
 }

@@ -6,25 +6,47 @@ export type CheckCallback = (element: HTMLElement) => boolean;
 
 export interface LeafNode {
   names: string[];
-  xmlElements: Map<string, XmlElement>;
-  element: WeakRef<HTMLElement>;
+  xmlElements: Map<string, FoQueryXmlElement>;
+  readonly element: HTMLElement | undefined;
   parent: ParentNode | undefined;
   focus?: () => boolean;
   checkCallbacks: Set<CheckCallback>;
   lastFocused: number | undefined;
 }
 
-export interface ParentNode {
+export interface HistoryOptions {
+  historyLimit?: number;
+  allowHistoryDuplicates?: boolean;
+}
+
+export type History = (
+  xpath?: string,
+  includeChildren?: boolean,
+  descending?: boolean,
+  limit?: number,
+) => Element[];
+
+export interface ParentNode extends HistoryOptions {
+  readonly history: History;
+  query(xpath: string): FoQueryXmlElement[];
+  requestFocus(xpath: string, options?: RequestFocusOptions): Request;
   name: string;
-  xmlElement: XmlElement;
+  xmlElement: FoQueryXmlElement;
   parent: ParentNode | undefined;
   children: Set<ParentNode>;
   leafs: Set<LeafNode>;
   focus?: string;
-  arbiter?: (candidates: XmlElement[]) => XmlElement;
+  arbiter?: (candidates: FoQueryXmlElement[]) => FoQueryXmlElement;
   checkCallbacks: Set<CheckCallback>;
   lastFocused: number | undefined;
-  iframeDelegateFocus?: (xpath: string, options?: RequestFocusOptions) => DelegatedRequest;
+  lastFocusedElement?: WeakRef<Element>;
+  /** @internal Supplied by the optional iframe entry point, not the core runtime. */
+  createFrameDelegation?: typeof import("./iframe-delegation.js").createFrameDelegation;
+  iframeDelegateFocus?: (
+    xpath: string,
+    options?: RequestFocusOptions,
+    nodeId?: string,
+  ) => DelegatedRequest;
 }
 
 export interface RootNode extends ParentNode {
@@ -34,24 +56,24 @@ export interface RootNode extends ParentNode {
     callback: (parentOrLeaf: ParentNode | LeafNode, removed?: boolean) => void,
   ) => () => void;
   notify: (parentOrLeaf: ParentNode | LeafNode, removed?: boolean) => void;
-  requestFocus?: (xpath: string, options?: RequestFocusOptions) => Request;
-  arbiter?: (candidates: XmlElement[]) => XmlElement;
+  arbiter?: (candidates: FoQueryXmlElement[]) => FoQueryXmlElement;
 }
 
-export interface XmlElement extends Element {
+export interface FoQueryXmlElement extends Element {
   foQueryParentNode?: ParentNode;
-  foQueryParentInst?: FoQueryParentNode;
   foQueryIFrameParentNode?: ParentNode;
   foQueryRemoteFrameRef?: RemoteFrameRef;
   foQueryLeafNode?: LeafNode;
 }
 
 export interface RemoteFrameRef {
+  unavailable?: boolean;
   iframeParentNode: ParentNode;
   iframeElement: WeakRef<HTMLIFrameElement>;
   frameId: string;
   targetOrigin: string;
   childXPath: string;
+  nodeId?: string;
   leaf: boolean;
   lastFocused: number | undefined;
 }
@@ -63,10 +85,12 @@ export interface RequestFocusOptions {
 
 export interface FoQueryParentNode {
   readonly node: ParentNode;
+  readonly history: History;
   readonly xmlElement: Element;
+  bindRegion(region: Element | ((target: Node) => boolean)): () => void;
   appendParent(child: FoQueryParentNode): void;
   appendLeaf(leaf: FoQueryLeafNode, element: HTMLElement): void;
-  query(xpath: string): XmlElement[];
+  query(xpath: string): FoQueryXmlElement[];
   requestFocus(xpath: string, options?: RequestFocusOptions): Request;
   registerCheck(callback: CheckCallback): () => void;
   rename(name: string): void;
@@ -83,10 +107,12 @@ export interface FoQueryLeafNode {
 
 export interface FoQueryRootNode {
   readonly root: RootNode;
+  readonly history: History;
   dispose(): void;
+  getParentForElement(target: EventTarget | null): ParentNode | undefined;
   appendParent(child: FoQueryParentNode): void;
   appendLeaf(leaf: FoQueryLeafNode, element: HTMLElement): void;
-  query(xpath: string): XmlElement[];
+  query(xpath: string): FoQueryXmlElement[];
   requestFocus(xpath: string, options?: RequestFocusOptions): Request;
   registerCheck(callback: CheckCallback): () => void;
 }
@@ -102,6 +128,8 @@ export interface Request {
 /** A request forwarded to another frame; `cancelReason` is the other frame's reason. */
 export interface DelegatedRequest extends Request {
   readonly cancelReason?: CancelReason;
+  /** Ask the child to stop, leaving the result pending until it answers. */
+  withdraw?(): void;
 }
 
 export type RequestStatus = 1 | 2 | 3 | 4 | 5;
@@ -113,9 +141,9 @@ export interface RequestDiagnostics {
   resolvedAt: number | undefined;
   cancelReason: CancelReason | undefined;
   xpath: string;
-  matchedElements: XmlElement[];
-  candidates: XmlElement[];
-  winner: XmlElement | undefined;
+  matchedElements: FoQueryXmlElement[];
+  candidates: FoQueryXmlElement[];
+  winner: FoQueryXmlElement | undefined;
   events: DiagnosticEvent[];
 }
 

@@ -4,10 +4,13 @@
  */
 import * as Types from "./types.js";
 import { RequestStatus } from "./consts.js";
-import { compareFocusRecency, hasFocusWithin, recordLeafFocus } from "./foquery-leaf-node.js";
+import { hasFocusWithin, recordLeafFocus } from "./foquery-leaf-node.js";
+import { compareFocusRecency, getFocusOrder, recordFocus } from "./focus-history.js";
+import { composedContains, ownership } from "./dom-ownership.js";
 import { generateXPathSimplifications } from "./xpath-utils.js";
-import { evaluateXPath } from "./xpath-eval.js";
+import { evaluateRequestXPath } from "./xpath-eval.js";
 import { reportError } from "./report-error.js";
+import type { createFrameDelegation } from "./iframe-delegation.js";
 
 const DELEGATED_FOCUS_HANDOFF_TIMEOUT = 250;
 const CHECK_INTERVAL = 50;
@@ -15,52 +18,49 @@ const CHECK_INTERVAL = 50;
 interface FoQueryRequestInternalOptions {
   skipAppCoordination?: boolean;
   root?: Types.RootNode;
+  acceptMatch?: (element: Types.FoQueryXmlElement) => boolean;
+  onOwnFocus?: (active: boolean) => void;
 }
 
 class AppFocusCoordinator {
-  private _activeRequest: FoQueryRequest | undefined;
-  private _queuedRequest: FoQueryRequest | undefined;
+  #activeRequest: FoQueryRequest | undefined;
+  #queuedRequest: FoQueryRequest | undefined;
 
   public enqueue(request: FoQueryRequest): void {
-    if (!this._activeRequest) {
-      this._start(request);
+    if (!this.#activeRequest) {
+      this.#start(request);
       return;
     }
 
-    if (this._activeRequest === request) return;
+    if (this.#activeRequest === request) return;
 
-    this._queuedRequest?.cancel("superseded");
-    this._queuedRequest = request;
+    this.#queuedRequest?.cancel("superseded");
+    this.#queuedRequest = request;
 
-    if (this._activeRequest.isAwaitingDelegatedFocusResult()) {
-      this._activeRequest.cancelAfterDelegatedFocusSettles(DELEGATED_FOCUS_HANDOFF_TIMEOUT);
-      return;
-    }
-
-    this._activeRequest.cancel("superseded");
+    this.#activeRequest.cancelAfterDelegatedFocusSettles(DELEGATED_FOCUS_HANDOFF_TIMEOUT);
   }
 
   public complete(request: FoQueryRequest): void {
-    if (this._queuedRequest === request) {
-      this._queuedRequest = undefined;
+    if (this.#queuedRequest === request) {
+      this.#queuedRequest = undefined;
       return;
     }
 
-    if (this._activeRequest !== request) return;
+    if (this.#activeRequest !== request) return;
 
-    this._activeRequest = undefined;
-    const nextRequest = this._queuedRequest;
-    this._queuedRequest = undefined;
+    this.#activeRequest = undefined;
+    const nextRequest = this.#queuedRequest;
+    this.#queuedRequest = undefined;
     if (nextRequest) {
-      this._start(nextRequest);
+      this.#start(nextRequest);
     }
   }
 
-  private _start(request: FoQueryRequest): void {
+  #start(request: FoQueryRequest): void {
     // A queued request may have been canceled or timed out before its turn.
     if (request.status !== RequestStatus.Waiting) return;
 
-    this._activeRequest = request;
+    this.#activeRequest = request;
     request.start();
   }
 }
@@ -94,41 +94,41 @@ function getAppFocusCoordinator(root: Types.RootNode): AppFocusCoordinator {
 }
 
 export class FoQueryRequest implements Types.Request {
-  private _root: Types.RootNode;
-  private _contextNode: Types.ParentNode;
-  private _coordinator: AppFocusCoordinator | undefined;
-  private _resolve:
-    ((status: Types.RequestStatus, cancelReason?: Types.CancelReason) => void) | undefined;
-  private _focusSources = new Map<
-    Types.XmlElement,
+  // The DevTools bridge and extension read this property to identify the owning root.
+  private readonly _root: Types.RootNode;
+  #contextNode: Types.ParentNode;
+  #coordinator: AppFocusCoordinator | undefined;
+  #resolve: ((status: Types.RequestStatus, cancelReason?: Types.CancelReason) => void) | undefined;
+  #focusSources = new Map<
+    Types.FoQueryXmlElement,
     Types.LeafNode | Types.ParentNode | Types.RemoteFrameRef
   >();
-  private _simplifications: string[][] | undefined;
-  private _previousPartialDepth = -1;
-  private _pendingProgressiveFlushTimerId: ReturnType<typeof setTimeout> | undefined;
-  private _timeoutId: ReturnType<typeof setTimeout> | undefined;
-  private _unsubscribe: (() => void) | undefined;
-  private _cancelOnInteraction: (() => void) | undefined;
-  private _markOwnFocus: (() => void) | undefined;
-  private _clearOwnFocus: (() => void) | undefined;
-  private _hasPendingStringFocus = false;
-  private _pollTimerId: ReturnType<typeof setInterval> | undefined;
-  private _pollFallbacks: Types.XmlElement[] | undefined;
-  private _inCallback = false;
-  private _rematchTimer: ReturnType<typeof setTimeout> | undefined;
-  private _focusOptions: FocusOptions | undefined;
-  private _requestFocusOptions: Types.RequestFocusOptions | undefined;
-  private _delegatedRequest: Types.DelegatedRequest | undefined;
-  // Remote targets whose frame found nothing to focus. Snapshot imports create new refs, so a
-  // target is retried once its frame reports a new tree.
-  private _exhaustedRemotes = new WeakSet<Types.RemoteFrameRef>();
-  private _delegatedRemote:
-    | Pick<Types.RemoteFrameRef, "iframeParentNode" | "iframeElement" | "frameId" | "childXPath">
-    | undefined;
-  private _delegatedFocusSupersedeRequested = false;
-  private _delegatedFocusHandoffTimeoutId: ReturnType<typeof setTimeout> | undefined;
-  private _started = false;
-  private _reportedCallbackErrors = new WeakSet<object>();
+  #simplifications: string[][] | undefined;
+  #previousPartialDepth = -1;
+  #previousPartialPath?: string;
+  #acceptMatch?: FoQueryRequestInternalOptions["acceptMatch"];
+  #pendingProgressiveFlushTimerId: ReturnType<typeof setTimeout> | undefined;
+  #timeoutId: ReturnType<typeof setTimeout> | undefined;
+  #unsubscribe: (() => void) | undefined;
+  #cancelOnInteraction: (() => void) | undefined;
+  #markOwnFocus: (() => void) | undefined;
+  #clearOwnFocus: (() => void) | undefined;
+  #hasPendingStringFocus = false;
+  #waitingForConnection = false;
+  #historyMatches = new WeakMap<
+    Element,
+    { owner: Types.ParentNode; context: Types.ParentNode; xpath: string }
+  >();
+  #arbiterFallbacks: Types.FoQueryXmlElement[] = [];
+  #pollTimerId: ReturnType<typeof setInterval> | undefined;
+  #pollFallbacks: Types.FoQueryXmlElement[] | undefined;
+  #inCallback = false;
+  #rematchTimer: ReturnType<typeof setTimeout> | undefined;
+  #focusOptions: FocusOptions | undefined;
+  #requestFocusOptions: Types.RequestFocusOptions | undefined;
+  #delegation?: ReturnType<typeof createFrameDelegation>;
+  #started = false;
+  #reportedCallbackErrors = new WeakSet<object>();
 
   public readonly xpath: string;
   public readonly promise: Promise<Types.RequestStatus>;
@@ -142,15 +142,16 @@ export class FoQueryRequest implements Types.Request {
     internalOptions?: FoQueryRequestInternalOptions,
   ) {
     this.xpath = xpath;
-    this._contextNode = node;
+    this.#contextNode = node;
     this._root =
       internalOptions?.root ?? ("subscribe" in node ? (node as Types.RootNode) : findRoot(node));
-    this._focusOptions = options?.focusOptions;
-    this._requestFocusOptions = options;
+    this.#focusOptions = options?.focusOptions;
+    this.#requestFocusOptions = options;
+    this.#acceptMatch = internalOptions?.acceptMatch;
 
     this.promise = new Promise((resolve) => {
-      this._resolve = (status: Types.RequestStatus, cancelReason?: Types.CancelReason) => {
-        delete this._resolve;
+      this.#resolve = (status: Types.RequestStatus, cancelReason?: Types.CancelReason) => {
+        this.#resolve = undefined;
         this.status = status;
         const now = Date.now();
         if (this.diagnostics) {
@@ -181,32 +182,36 @@ export class FoQueryRequest implements Types.Request {
     const untrack = trackRootRequest(this._root, this);
     this.promise.finally(() => {
       untrack();
-      this._cleanup();
+      this.#cleanup();
     });
 
     if (options?.timeout) {
-      this._timeoutId = setTimeout(() => {
-        this._resolve?.(RequestStatus.TimedOut);
+      this.#timeoutId = setTimeout(() => {
+        this.#resolve?.(RequestStatus.TimedOut);
       }, options.timeout);
     }
 
+    // A replacement can wait for the previous transaction to finish.
+    this.#listenForInteraction(internalOptions?.onOwnFocus);
     if (internalOptions?.skipAppCoordination) {
       this.start();
     } else {
-      this._coordinator = getAppFocusCoordinator(this._root);
-      this._coordinator.enqueue(this);
+      this.#coordinator = getAppFocusCoordinator(this._root);
+      this.#coordinator.enqueue(this);
     }
   }
 
   public start(): void {
-    if (this._started || !this._resolve) return;
-    this._started = true;
+    if (this.#started || !this.#resolve) return;
+    this.#started = true;
 
-    this._unsubscribe = this._root.subscribe(() => {
-      this._matchPath();
+    this.#unsubscribe = this._root.subscribe(() => {
+      this.#matchPath();
     });
+    this.#matchPath();
+  }
 
-    // Cancel on user interaction (click or focus movement not caused by this request)
+  #listenForInteraction(onOwnFocus?: (active: boolean) => void): void {
     const doc = this._root.window.document;
     let ownFocus = false;
     const cancelHandler = (e: Event) => {
@@ -219,89 +224,106 @@ export class FoQueryRequest implements Types.Request {
       if (path.some((target) => (target as Element).hasAttribute?.("data-foquery-ignore"))) {
         return;
       }
-      if (e.type === "focusin" && this._isDelegatedFrameElement(path[0] ?? e.target)) {
+      if (e.type === "focusin" && this.#delegation?.ownsFocus(path[0] ?? e.target)) {
         return;
       }
-      this._resolve?.(RequestStatus.Canceled, e.type === "focusin" ? "focus-moved" : "user-click");
+      this.#resolve?.(RequestStatus.Canceled, e.type === "focusin" ? "focus-moved" : "user-click");
     };
-    this._markOwnFocus = () => {
+    this.#markOwnFocus = () => {
       ownFocus = true;
+      onOwnFocus?.(true);
     };
-    this._clearOwnFocus = () => {
+    this.#clearOwnFocus = () => {
       ownFocus = false;
+      onOwnFocus?.(false);
     };
     doc.addEventListener("focusin", cancelHandler, true);
     doc.addEventListener("mousedown", cancelHandler, true);
-    this._cancelOnInteraction = () => {
+    this.#cancelOnInteraction = () => {
       doc.removeEventListener("focusin", cancelHandler, true);
       doc.removeEventListener("mousedown", cancelHandler, true);
     };
-
-    this._matchPath();
   }
 
   public cancel(reason: Types.CancelReason = "api") {
-    this._resolve?.(RequestStatus.Canceled, reason);
+    this.#resolve?.(RequestStatus.Canceled, reason);
   }
 
-  private _cleanup(): void {
-    this._focusSources.clear();
-    this._unsubscribe?.();
-    this._unsubscribe = undefined;
+  #cleanup(): void {
+    ownership(this._root).historyListeners.delete(this.#historyChanged);
+    // The DevTools bridge can retain a completed request until the next request.
+    const diagnostics = this.diagnostics;
+    if (diagnostics && this.#usesHistory(diagnostics.candidates)) {
+      const matches = weakResults(diagnostics.matchedElements);
+      const candidates = weakResults(diagnostics.candidates);
+      const winner = diagnostics.winner && new WeakRef(diagnostics.winner);
+      Object.defineProperties(diagnostics, {
+        matchedElements: { get: matches },
+        candidates: { get: candidates },
+        winner: { get: () => winner?.deref() },
+      });
+    }
+    this.#focusSources.clear();
+    this.#acceptMatch = undefined;
+    this.#unsubscribe?.();
+    this.#unsubscribe = undefined;
 
-    this._cancelOnInteraction?.();
-    this._cancelOnInteraction = undefined;
-    this._markOwnFocus = undefined;
-    this._clearOwnFocus = undefined;
-    this._delegatedFocusSupersedeRequested = false;
-    this._delegatedRequest?.cancel();
-    this._delegatedRequest = undefined;
-    this._delegatedRemote = undefined;
-    this._stopPolling();
-    clearTimeout(this._rematchTimer);
+    this.#cancelOnInteraction?.();
+    this.#cancelOnInteraction = undefined;
+    this.#markOwnFocus = undefined;
+    this.#clearOwnFocus = undefined;
+    this.#delegation?.dispose();
+    this.#delegation = undefined;
+    this.#stopPolling();
+    clearTimeout(this.#rematchTimer);
 
-    if (this._timeoutId !== undefined) {
-      clearTimeout(this._timeoutId);
-      this._timeoutId = undefined;
+    if (this.#timeoutId !== undefined) {
+      clearTimeout(this.#timeoutId);
+      this.#timeoutId = undefined;
     }
 
-    if (this._delegatedFocusHandoffTimeoutId !== undefined) {
-      clearTimeout(this._delegatedFocusHandoffTimeoutId);
-      this._delegatedFocusHandoffTimeoutId = undefined;
+    clearTimeout(this.#pendingProgressiveFlushTimerId);
+
+    this.#coordinator?.complete(this);
+  }
+
+  #query(xpath: string, contextNode: Types.ParentNode): Types.FoQueryXmlElement[] {
+    if (/^\s*history\s*\(/.test(xpath)) {
+      ownership(this._root).historyListeners.add(this.#historyChanged);
     }
-
-    clearTimeout(this._pendingProgressiveFlushTimerId);
-
-    this._coordinator?.complete(this);
+    return evaluateRequestXPath(this._root.xmlDoc, contextNode.xmlElement, xpath, () => {
+      this.#waitingForConnection = true;
+    });
   }
 
-  private _query(xpath: string, contextNode: Types.ParentNode): Types.XmlElement[] {
-    return evaluateXPath(this._root.xmlDoc, contextNode.xmlElement, xpath);
-  }
+  #historyChanged = () => this.#matchPath();
 
-  private _matchPath(): void {
+  #matchPath(polling = false): void {
     // Cleanup runs asynchronously after resolution; ignore tree changes in between.
-    if (!this._resolve) return;
+    if (!this.#resolve || this.#delegation?.superseded) return;
 
     // A callback can modify the tree synchronously. Invalidate the old candidates, but
     // don't re-enter the callback or spin on repeated mutations.
-    if (this._inCallback) {
-      this._rematchTimer ??= setTimeout(() => this._matchPath(), CHECK_INTERVAL);
+    if (this.#inCallback) {
+      this.#rematchTimer ??= setTimeout(() => this.#matchPath(), CHECK_INTERVAL);
       return;
     }
-    clearTimeout(this._rematchTimer);
-    this._rematchTimer = undefined;
+    clearTimeout(this.#rematchTimer);
+    this.#rematchTimer = undefined;
 
-    this._focusSources.clear();
-    this._pollFallbacks = undefined;
+    this.#focusSources.clear();
+    this.#pollFallbacks = undefined;
 
-    const matchedElements = this._query(this.xpath, this._contextNode);
-    this._hasPendingStringFocus = false;
-    const candidates = this._collectCandidates(matchedElements);
+    this.#waitingForConnection = false;
+    const matches = this.#query(this.xpath, this.#contextNode);
+    const matchedElements = this.#acceptMatch ? matches.filter(this.#acceptMatch) : matches;
+    this.#hasPendingStringFocus = false;
+    const candidates = this.#collectCandidates(matchedElements);
 
-    this._sortByLastFocused(candidates);
-
-    const winner = this._arbitrate(this._root, candidates);
+    const winner = this.#arbitrate(this._root, candidates);
+    for (const fallback of this.#arbiterFallbacks) candidates.push(fallback);
+    this.#arbiterFallbacks.length = 0;
+    this.#delegation?.reconcile(winner?.foQueryRemoteFrameRef);
 
     if (!this.diagnostics) {
       this.diagnostics = {
@@ -322,48 +344,53 @@ export class FoQueryRequest implements Types.Request {
 
     // Full match — resolve immediately
     if (winner) {
-      clearTimeout(this._pendingProgressiveFlushTimerId);
-      this._pendingProgressiveFlushTimerId = undefined;
-      if (!this._focusCandidate(winner)) this._startPolling();
+      clearTimeout(this.#pendingProgressiveFlushTimerId);
+      this.#pendingProgressiveFlushTimerId = undefined;
+      if (!polling && !this.#focusCandidate(winner)) this.#startPolling();
       return;
     }
 
-    this._stopPolling();
+    this.#stopPolling();
+    if (this.#waitingForConnection) {
+      // A registered element can reconnect without a tree notification.
+      this.#rematchTimer ??= setTimeout(() => this.#matchPath(), CHECK_INTERVAL);
+    }
 
     // No full match, no timeout — resolve NoCandidates if we had matched elements
     // BUT only if no matched parent has a string focus that could produce candidates later
     if (
       matchedElements.length > 0 &&
       candidates.length === 0 &&
-      !this._hasPendingStringFocus &&
-      this._timeoutId === undefined
+      !this.#waitingForConnection &&
+      !this.#hasPendingStringFocus &&
+      this.#timeoutId === undefined
     ) {
-      this._resolve?.(RequestStatus.NoCandidates);
+      this.#resolve?.(RequestStatus.NoCandidates);
       return;
     }
 
     // Only diagnostics need simplified paths. Evaluate them against the settled tree once
     // per burst, without delaying the full match that can actually move focus.
-    this._pendingProgressiveFlushTimerId ??= setTimeout(() => {
-      this._pendingProgressiveFlushTimerId = undefined;
-      this._flushProgressiveMatch();
+    this.#pendingProgressiveFlushTimerId ??= setTimeout(() => {
+      this.#pendingProgressiveFlushTimerId = undefined;
+      this.#flushProgressiveMatch();
     }, 25);
   }
 
-  private _flushProgressiveMatch(): void {
-    if (!this._resolve || !this.diagnostics) return;
+  #flushProgressiveMatch(): void {
+    if (!this.#resolve || !this.diagnostics) return;
 
-    this._simplifications ??= generateXPathSimplifications(this.xpath);
+    this.#simplifications ??= generateXPathSimplifications(this.xpath);
     let bestDepth = -1;
     let bestXpath = "";
 
-    for (const chain of this._simplifications) {
+    for (const chain of this.#simplifications) {
       for (let depth = 0; depth < chain.length && (bestDepth < 0 || depth < bestDepth); depth++) {
         const xpath = chain[depth];
         const results =
           xpath === this.xpath
             ? this.diagnostics.matchedElements
-            : this._query(xpath, this._contextNode);
+            : evaluateRequestXPath(this._root.xmlDoc, this.#contextNode.xmlElement, xpath);
         if (results.length) {
           bestDepth = depth;
           bestXpath = xpath;
@@ -375,49 +402,80 @@ export class FoQueryRequest implements Types.Request {
     const now = Date.now();
 
     if (bestDepth >= 0) {
-      if (bestDepth > this._previousPartialDepth && this._previousPartialDepth >= 0) {
+      if (bestDepth > this.#previousPartialDepth && this.#previousPartialDepth >= 0) {
         this.diagnostics.events.push({
           type: "degraded",
           xpath: bestXpath,
           timestamp: now,
         });
-      } else if (bestDepth !== this._previousPartialDepth) {
+      } else if (
+        bestDepth !== this.#previousPartialDepth ||
+        bestXpath !== this.#previousPartialPath
+      ) {
         this.diagnostics.events.push({
           type: "partial-match",
           xpath: bestXpath,
           timestamp: now,
         });
       }
-      this._previousPartialDepth = bestDepth;
-    } else if (this._previousPartialDepth >= 0) {
+      this.#previousPartialDepth = bestDepth;
+      this.#previousPartialPath = bestXpath;
+      // An unindexed partial can disappear without a tree or focus event.
+      if (bestDepth > 0 && /^\s*history\s*\(/.test(bestXpath)) {
+        this.#rematchTimer ??= setTimeout(() => this.#matchPath(), CHECK_INTERVAL);
+      }
+    } else if (this.#previousPartialDepth >= 0) {
       this.diagnostics.events.push({
         type: "lost-match",
         timestamp: now,
       });
-      this._previousPartialDepth = -1;
+      this.#previousPartialDepth = -1;
     }
   }
 
-  private _sortByLastFocused(candidates: Types.XmlElement[]): void {
+  #usesHistory(elements: Types.FoQueryXmlElement[]): boolean {
+    return elements.some((element) => element.ownerDocument !== this._root.xmlDoc);
+  }
+
+  #sortByLastFocused(candidates: Types.FoQueryXmlElement[]): void {
     candidates.sort((a, b) =>
-      compareFocusRecency(this._focusSources.get(b)!, this._focusSources.get(a)!),
+      compareFocusRecency(this.#focusSources.get(b)!, this.#focusSources.get(a)!),
     );
   }
 
-  private _collectCandidates(
-    elements: Types.XmlElement[],
+  #collectCandidates(
+    elements: Types.FoQueryXmlElement[],
     fallbackParent?: Types.ParentNode,
     visitedParents: Set<Types.ParentNode> = new Set(),
-  ): Types.XmlElement[] {
-    const candidates: Types.XmlElement[] = [];
+  ): Types.FoQueryXmlElement[] {
+    const candidates: Types.FoQueryXmlElement[] = [];
 
     for (const xmlElement of elements) {
+      if (xmlElement.ownerDocument !== this._root.xmlDoc) {
+        const owner = ownership(this._root).find(xmlElement);
+        if (owner && typeof (xmlElement as HTMLElement).focus === "function") {
+          this.#historyMatches.set(xmlElement, {
+            owner,
+            context: fallbackParent ?? this.#contextNode,
+            xpath: fallbackParent?.focus ?? this.xpath,
+          });
+          this.#focusSources.set(xmlElement, fallbackParent ?? owner);
+          candidates.push(xmlElement);
+        }
+        continue;
+      }
       const target = xmlElement.foQueryLeafNode ?? xmlElement.foQueryRemoteFrameRef;
       if (target) {
         if ("iframeElement" in target) {
-          if (!target.iframeElement.deref() || this._exhaustedRemotes.has(target)) continue;
-        } else if (!target.element.deref()) continue;
-        this._focusSources.set(
+          // A request can start before the first iframe is mounted.
+          this.#delegation ??= target.iframeParentNode.createFrameDelegation?.(
+            this.#requestFocusOptions,
+            (status, reason) => this.#resolve?.(status, reason),
+            () => this.#matchPath(),
+          );
+          if (!this.#delegation?.isCandidate(target)) continue;
+        }
+        this.#focusSources.set(
           xmlElement,
           target.lastFocused === undefined && fallbackParent ? fallbackParent : target,
         );
@@ -432,8 +490,8 @@ export class FoQueryRequest implements Types.Request {
         if (visitedParents.has(parentNode)) continue;
         visitedParents.add(parentNode);
 
-        const subCandidates = this._collectCandidates(
-          this._query(parentNode.focus, parentNode),
+        const subCandidates = this.#collectCandidates(
+          this.#query(parentNode.focus, parentNode),
           parentNode,
           visitedParents,
         );
@@ -442,55 +500,73 @@ export class FoQueryRequest implements Types.Request {
 
         if (subCandidates.length === 0) {
           // String focus didn't match yet — children may mount later
-          this._hasPendingStringFocus = true;
+          this.#hasPendingStringFocus = true;
+        } else if (subCandidates.length > 1 && parentNode.arbiter) {
+          candidates.push(this.#parentChoice(parentNode, subCandidates));
         } else {
-          this._sortByLastFocused(subCandidates);
-
-          if (subCandidates.length > 1 && parentNode.arbiter) {
-            candidates.push(this._arbitrate(parentNode, subCandidates));
-          } else {
-            for (const c of subCandidates) {
-              candidates.push(c);
-            }
-          }
+          for (const c of subCandidates) candidates.push(c);
         }
       }
     }
 
+    // Keep each history expression's explicit order, but rank sibling groups.
+    if (!this.#usesHistory(elements)) this.#sortByLastFocused(candidates);
     return candidates;
   }
 
+  // Only the preferred child competes in the outer arbitration. Keep the rest for polling.
+  #parentChoice(parent: Types.ParentNode, candidates: Types.FoQueryXmlElement[]) {
+    const preferred = this.#arbitrate(parent, candidates);
+    for (const other of candidates) {
+      if (other !== preferred) this.#arbiterFallbacks.push(other);
+    }
+    return preferred;
+  }
+
+  #focusRegisteredLeaf(leaf: Types.LeafNode): boolean {
+    const el = leaf.element;
+    if (!el?.isConnected || el.ownerDocument !== this._root.window.document) return false;
+    const previousFocus = getFocusOrder(leaf);
+    const alreadyFocused = hasFocusWithin(el);
+    if (!this.#passesAllChecks(leaf, el) || !this.#tryFocusLeaf(leaf, el)) return false;
+    // Background documents can change activeElement without a focusin event.
+    if (
+      !alreadyFocused &&
+      leaf.parent &&
+      getFocusOrder(leaf) === previousFocus &&
+      hasFocusWithin(el)
+    ) {
+      recordLeafFocus(leaf, this._root);
+    }
+    return true;
+  }
+
   /** Returns true when focus succeeded or was handed off to a frame. */
-  private _focusCandidate(xmlElement: Types.XmlElement, polling = false): boolean {
+  #focusCandidate(xmlElement: Types.FoQueryXmlElement, polling = false): boolean {
+    if (this.#delegation?.superseded) return false;
     const remote = xmlElement.foQueryRemoteFrameRef;
     const leaf = xmlElement.foQueryLeafNode;
     let ready: boolean;
-    if (remote) {
+    if (xmlElement.ownerDocument !== this._root.xmlDoc) {
+      ready = this.#focusHistoryTarget(xmlElement as HTMLElement);
+    } else if (remote) {
       const frame = remote.iframeElement.deref();
-      if (!frame) return false;
-      ready = this._passesAllChecks(remote.iframeParentNode, frame);
+      ready = !!frame?.isConnected && this.#passesAllChecks(remote.iframeParentNode, frame);
+      if (!ready || this.#rematchTimer !== undefined) this.#delegation?.reconcile(undefined);
     } else if (leaf) {
-      const el = leaf.element.deref();
-      if (!el) return false;
-      const previousFocus = leaf.lastFocused;
-      ready = this._passesAllChecks(leaf, el) && this._tryFocusLeaf(leaf, el);
-      // Background documents can update activeElement without delivering focusin.
-      // Record only verified focus, without replaying events to application listeners.
-      if (ready && leaf.parent && leaf.lastFocused === previousFocus && hasFocusWithin(el)) {
-        recordLeafFocus(leaf);
-      }
+      ready = this.#focusRegisteredLeaf(leaf);
     } else {
       return false;
     }
 
-    if (!this._resolve || !this.diagnostics) return false;
+    if (!this.#resolve || !this.diagnostics) return false;
     if (!ready) {
-      if (this._rematchTimer === undefined) this._recordPendingCheck(xmlElement);
+      if (this.#rematchTimer === undefined) this.#recordPendingCheck(xmlElement);
       return false;
     }
-    if (remote && this._rematchTimer !== undefined) return false;
+    if (remote && this.#rematchTimer !== undefined) return false;
 
-    this._stopPolling();
+    this.#stopPolling();
     if (polling) {
       this.diagnostics.winner = xmlElement;
       this.diagnostics.events.push({
@@ -499,33 +575,85 @@ export class FoQueryRequest implements Types.Request {
         timestamp: Date.now(),
       });
     }
-    if (remote) this._delegateRemoteFocus(remote);
-    else this._resolve(RequestStatus.Succeeded);
+    if (remote) {
+      if (this.#previousPartialDepth < 0) this.#previousPartialDepth = 0;
+      this.#delegation!.focus(remote);
+    } else {
+      this.#resolve(RequestStatus.Succeeded);
+    }
     return true;
   }
 
-  private _passesAllChecks(node: Types.LeafNode | Types.ParentNode, el: HTMLElement): boolean {
-    for (let current: typeof node | undefined = node; current; current = current.parent) {
-      const checks = current.checkCallbacks;
-      if (!checks.size) continue;
-      // A check can unregister and register itself without extending this iteration.
-      for (const cb of [...checks]) {
-        if (checks.has(cb) && !this._runCheck(cb, el)) return false;
+  #focusHistoryTarget(el: HTMLElement): boolean {
+    const bindings = ownership(this._root);
+    const match = this.#historyMatches.get(el);
+    if (!match) return false;
+    const { owner, context, xpath } = match;
+    const current = () => bindings.find(el) === owner && this.#query(xpath, context).includes(el);
+    if (!el.isConnected || !current()) return false;
+    // Honor registered checks and focus overrides, but restore a focused descendant itself.
+    let leaf: Types.LeafNode | undefined;
+    for (const candidate of owner.leafs) {
+      const container = candidate.element;
+      if (
+        container &&
+        composedContains(container, el) &&
+        (!leaf || composedContains(leaf.element, container))
+      ) {
+        leaf = candidate;
+      }
+    }
+    const previousFocus = getFocusOrder(owner);
+    if (!this.#passesAllChecks(leaf ?? owner, el, current)) return false;
+    const exact = leaf?.element === el ? leaf : undefined;
+    const alreadyFocused = hasFocusWithin(el);
+    if (!this.#tryFocusLeaf(exact, el, current)) return false;
+    if (!alreadyFocused && getFocusOrder(owner) === previousFocus && hasFocusWithin(el)) {
+      if (exact) recordLeafFocus(exact, this._root);
+      else {
+        recordFocus(owner, el);
+        bindings.remember(owner, el);
       }
     }
     return true;
   }
 
-  private _runCheck(cb: Types.CheckCallback, el: HTMLElement): boolean {
-    // A check that throws can't vouch for the element: it fails, and polling keeps retrying.
-    return this._callUserCallback(cb, false, () => cb(el));
+  #passesAllChecks(
+    node: Types.LeafNode | Types.ParentNode,
+    el: HTMLElement,
+    currentMatch?: () => boolean,
+  ): boolean {
+    for (let current: typeof node | undefined = node; current; current = current.parent) {
+      const checks = current.checkCallbacks;
+      if (!checks.size) continue;
+      // A check can unregister and register itself without extending this iteration.
+      for (const cb of [...checks]) {
+        if (!checks.has(cb)) continue;
+        if (
+          !this.#runCheck(cb, el) ||
+          !el.isConnected ||
+          el.ownerDocument !== this._root.window.document ||
+          (currentMatch && !currentMatch())
+        )
+          return false;
+      }
+    }
+    return true;
   }
 
-  private _arbitrate(parent: Types.ParentNode, candidates: Types.XmlElement[]): Types.XmlElement {
+  #runCheck(cb: Types.CheckCallback, el: HTMLElement): boolean {
+    // A check that throws can't vouch for the element: it fails, and polling keeps retrying.
+    return this.#callUserCallback(cb, false, () => cb(el));
+  }
+
+  #arbitrate(
+    parent: Types.ParentNode,
+    candidates: Types.FoQueryXmlElement[],
+  ): Types.FoQueryXmlElement {
     const arbiter = parent.arbiter;
     if (!arbiter || candidates.length < 2) return candidates[0];
     // Keep the original ranking for polling even if the arbiter sorts or splices its input.
-    const choice = this._callUserCallback(arbiter, candidates[0], () =>
+    const choice = this.#callUserCallback(arbiter, candidates[0], () =>
       arbiter.call(parent, candidates.slice()),
     );
     return candidates.includes(choice) ? choice : candidates[0];
@@ -536,179 +664,121 @@ export class FoQueryRequest implements Types.Request {
    * A throw would leave the request half-evaluated (or, from the constructor, registered but
    * unreachable), so it is reported once per callback and the fallback is used instead.
    */
-  private _callUserCallback<T>(callback: object, fallback: T, call: () => T): T {
-    if (!this._resolve || this._rematchTimer !== undefined) return fallback;
-    this._inCallback = true;
+  #callUserCallback<T>(callback: object, fallback: T, call: () => T): T {
+    if (!this.#resolve || this.#rematchTimer !== undefined) return fallback;
+    this.#inCallback = true;
     try {
       return call();
     } catch (error) {
-      if (!this._reportedCallbackErrors.has(callback)) {
-        this._reportedCallbackErrors.add(callback);
+      if (!this.#reportedCallbackErrors.has(callback)) {
+        this.#reportedCallbackErrors.add(callback);
         reportError(this._root.window, error);
       }
       return fallback;
     } finally {
-      this._inCallback = false;
+      this.#inCallback = false;
     }
   }
 
   /** Failed focus attempts are retried like failing checks. */
-  private _tryFocusLeaf(leaf: Types.LeafNode, el: HTMLElement): boolean {
-    if (!this._resolve) return false;
+  #tryFocusLeaf(
+    leaf: Types.LeafNode | undefined,
+    el: HTMLElement,
+    currentMatch?: () => boolean,
+  ): boolean {
+    if (!this.#resolve || !el.isConnected || el.ownerDocument !== this._root.window.document)
+      return false;
     try {
-      if (leaf.focus) {
+      if (leaf?.focus) {
         // Mark own focus before the callback so that any .focus() call inside
         // the callback (on a child element) is recognized as ours and doesn't
         // trigger a "focus-moved" cancellation.
-        this._markOwnFocus?.();
+        this.#markOwnFocus?.();
         const focus = leaf.focus;
-        if (this._callUserCallback(focus, false, () => focus.call(leaf))) return true;
+        if (this.#callUserCallback(focus, false, () => focus.call(leaf))) return true;
         // A callback can cancel this request or start a superseding one.
-        if (!this._resolve) return false;
+        if (
+          !this.#resolve ||
+          !el.isConnected ||
+          el.ownerDocument !== this._root.window.document ||
+          (currentMatch && !currentMatch())
+        )
+          return false;
       }
-      this._markOwnFocus?.();
-      return this._callUserCallback(el.focus, false, () => {
-        el.focus(this._focusOptions);
+      this.#markOwnFocus?.();
+      return this.#callUserCallback(el.focus, false, () => {
+        el.focus(this.#focusOptions);
         return hasFocusWithin(el);
       });
     } finally {
       // Focus events fire synchronously; a mark left without one would swallow the user's
       // next interaction.
-      this._clearOwnFocus?.();
+      this.#clearOwnFocus?.();
     }
-  }
-
-  private _delegateRemoteFocus(remoteRef: Types.RemoteFrameRef): void {
-    const delegateFocus = remoteRef.iframeParentNode.iframeDelegateFocus;
-    if (!delegateFocus || !this._resolve || this._rematchTimer !== undefined) return;
-
-    if (this._delegatedRequest?.status === RequestStatus.Waiting) {
-      // Compared by iframe node identity: two iframes may announce the same frameId.
-      const delegated = this._delegatedRemote;
-      if (
-        delegated &&
-        delegated.iframeParentNode === remoteRef.iframeParentNode &&
-        delegated.frameId === remoteRef.frameId &&
-        delegated.childXPath === remoteRef.childXPath
-      ) {
-        return;
-      }
-      this._delegatedRequest.cancel();
-    }
-
-    // Focus moves asynchronously in the child; the iframe's focusin is recognized by
-    // _isDelegatedFrameElement() instead of the own-focus mark.
-    if (this._previousPartialDepth < 0) {
-      this._previousPartialDepth = 0;
-    }
-    const request = delegateFocus(remoteRef.childXPath, this._requestFocusOptions);
-    this._delegatedRequest = request;
-    this._delegatedRemote = {
-      iframeParentNode: remoteRef.iframeParentNode,
-      iframeElement: remoteRef.iframeElement,
-      frameId: remoteRef.frameId,
-      childXPath: remoteRef.childXPath,
-    };
-
-    request.promise.then((status) => {
-      if (this._delegatedRequest !== request) {
-        return;
-      }
-      this._delegatedRequest = undefined;
-      this._delegatedRemote = undefined;
-      if (this._delegatedFocusHandoffTimeoutId !== undefined) {
-        clearTimeout(this._delegatedFocusHandoffTimeoutId);
-        this._delegatedFocusHandoffTimeoutId = undefined;
-      }
-      if (this._resolve) {
-        if (status === RequestStatus.Succeeded) {
-          this._resolve(status);
-        } else if (this._delegatedFocusSupersedeRequested) {
-          this._resolve(RequestStatus.Canceled, "superseded");
-        } else if (
-          status === RequestStatus.Canceled &&
-          (request.cancelReason === "user-click" || request.cancelReason === "focus-moved")
-        ) {
-          // The user acted inside the frame; re-delegating would take focus back from them.
-          this._resolve(status, request.cancelReason);
-        } else {
-          if (status === RequestStatus.NoCandidates) {
-            this._exhaustedRemotes.add(remoteRef);
-          }
-          this._matchPath();
-        }
-      }
-    });
   }
 
   public isAwaitingDelegatedFocusResult(): boolean {
-    return this._delegatedRequest?.status === RequestStatus.Waiting;
+    return this.#delegation?.waiting ?? false;
   }
 
   public cancelAfterDelegatedFocusSettles(timeoutMs: number): void {
-    if (!this.isAwaitingDelegatedFocusResult()) {
-      this.cancel("superseded");
-      return;
-    }
-
-    this._delegatedFocusSupersedeRequested = true;
-    if (this._delegatedFocusHandoffTimeoutId !== undefined) return;
-    this._delegatedFocusHandoffTimeoutId = setTimeout(() => {
-      this._delegatedFocusHandoffTimeoutId = undefined;
-      this._resolve?.(RequestStatus.Canceled, "superseded");
-    }, timeoutMs);
+    if (this.#delegation?.waiting) this.#delegation.supersede(timeoutMs);
+    else this.cancel("superseded");
   }
 
-  /** Focus entering another iframe (even a candidate's) is the user's, and cancels. */
-  private _isDelegatedFrameElement(target: EventTarget | null): boolean {
-    const iframeElement = this._delegatedRemote?.iframeElement.deref();
-    return !!iframeElement && target === iframeElement;
-  }
-
-  private _startPolling(): void {
+  #startPolling(): void {
     // Rematches replace diagnostics in place. Keep the original deadline even under
     // continuous tree churn so a blocked winner can't starve the other candidates.
-    if (!this._resolve || this._rematchTimer !== undefined || this._pollTimerId !== undefined)
+    if (!this.#resolve || this.#rematchTimer !== undefined || this.#pollTimerId !== undefined)
       return;
 
-    this._pollTimerId = setInterval(() => {
-      if (!this._resolve || !this.diagnostics) {
-        this._stopPolling();
+    this.#pollTimerId = setInterval(() => {
+      if (!this.#resolve || !this.diagnostics) {
+        this.#stopPolling();
         return;
       }
 
-      // Poll all current candidates, the winner (the arbiter's choice) first.
+      if (this.#rematchTimer !== undefined) return;
+      // Even a still-connected visit can change position when an earlier visit disappears.
+      if (
+        this.#waitingForConnection ||
+        ownership(this._root).historyListeners.has(this.#historyChanged)
+      ) {
+        this.#matchPath(true);
+      }
       const { winner, candidates } = this.diagnostics;
-      if (this._rematchTimer !== undefined || !winner) return;
-      if (this._focusCandidate(winner, true) || candidates.length < 2) return;
-      if (!this._resolve || this._rematchTimer !== undefined) return;
+      if (!winner || !this.#resolve || this.#rematchTimer !== undefined) return;
+      if (this.#focusCandidate(winner, true)) return;
+      if (!this.#resolve || this.#rematchTimer !== undefined) return;
       // Preserve every XPath match in diagnostics, but try each endpoint only once per
       // tick. Aliases and converging parent focus paths can resolve to the same leaf.
-      if (!this._pollFallbacks) {
+      if (!this.#pollFallbacks) {
         const seen = new Set([winner.foQueryLeafNode ?? winner]);
-        this._pollFallbacks = candidates.filter((candidate) => {
+        this.#pollFallbacks = candidates.filter((candidate) => {
           const endpoint = candidate.foQueryLeafNode ?? candidate;
           if (seen.has(endpoint)) return false;
           seen.add(endpoint);
           return true;
         });
       }
-      for (const candidate of this._pollFallbacks) {
-        if (!this._resolve || this._rematchTimer !== undefined) return;
-        if (this._focusCandidate(candidate, true)) return;
+      for (const candidate of this.#pollFallbacks) {
+        if (!this.#resolve || this.#rematchTimer !== undefined) return;
+        if (this.#focusCandidate(candidate, true)) return;
       }
     }, CHECK_INTERVAL);
   }
 
   // Keyed by names so that leaves re-created by tree mutations aren't reported again.
-  private _pendingCheckKeys = new Set<string>();
+  #pendingCheckKeys = new Set<string>();
 
-  private _recordPendingCheck(xmlEl: Types.XmlElement): void {
+  #recordPendingCheck(xmlEl: Types.FoQueryXmlElement): void {
     const leaf = xmlEl.foQueryLeafNode;
     const remote = xmlEl.foQueryRemoteFrameRef;
-    const key = remote ? `${remote.frameId}:${remote.childXPath}` : leaf!.names.join(",");
-    if (this._pendingCheckKeys.has(key)) return;
-    this._pendingCheckKeys.add(key);
+    const key = remote
+      ? `${remote.frameId}:${remote.childXPath}`
+      : (leaf?.names.join(",") ?? xmlEl.tagName);
+    if (this.#pendingCheckKeys.has(key)) return;
+    this.#pendingCheckKeys.add(key);
     this.diagnostics!.events.push({
       type: "matched-pending-checks",
       leafNames: leaf?.names ?? [xmlEl.tagName],
@@ -716,13 +786,18 @@ export class FoQueryRequest implements Types.Request {
     });
   }
 
-  private _stopPolling(): void {
-    this._pollFallbacks = undefined;
-    if (this._pollTimerId !== undefined) {
-      clearInterval(this._pollTimerId);
-      this._pollTimerId = undefined;
+  #stopPolling(): void {
+    this.#pollFallbacks = undefined;
+    if (this.#pollTimerId !== undefined) {
+      clearInterval(this.#pollTimerId);
+      this.#pollTimerId = undefined;
     }
   }
+}
+
+function weakResults(elements: Types.FoQueryXmlElement[]) {
+  const refs = elements.map((element) => new WeakRef(element));
+  return () => refs.flatMap((ref) => ref.deref() ?? []);
 }
 
 function findRoot(node: Types.ParentNode): Types.RootNode {

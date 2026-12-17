@@ -5,9 +5,23 @@
 import { describe, it, expect } from "vitest";
 import { FOQUERY_FRAME_MESSAGE_SOURCE, FOQUERY_FRAME_MESSAGE_VERSION } from "foquery/iframe";
 import { FoQueryDOMRoot } from "./foquery-dom-root";
-import { appendIFrameParent } from "./iframe";
+import { appendIFrameParent, connectFoQueryDOMChildFrame } from "./iframe";
 
 describe("foquery-dom iframe support", () => {
+  it("connects a child frame to the live DOM root and restores it on disconnect", () => {
+    const root = new FoQueryDOMRoot(document.createElement("div"));
+    const original = root.root.requestFocus;
+    const connection = connectFoQueryDOMChildFrame(root, { parentOrigin: "*" });
+    try {
+      expect(root.root.requestFocus).toBe(connection.requestFocus);
+      connection.dispose();
+      expect(root.root.requestFocus).toBe(original);
+    } finally {
+      connection.dispose();
+      root.dispose();
+    }
+  });
+
   it("disconnects iframe parents when the DOM root is disposed", () => {
     const container = document.createElement("div");
     const iframe = document.createElement("iframe");
@@ -20,6 +34,21 @@ describe("foquery-dom iframe support", () => {
       expect(iframe.hasAttribute("data-foquery-iframe-parent")).toBe(false);
     } finally {
       frame.remove();
+    }
+  });
+
+  it("disconnects iframe bindings when removing a logical ancestor", () => {
+    const container = document.createElement("div");
+    const iframe = container.appendChild(document.createElement("iframe"));
+    const root = new FoQueryDOMRoot(container);
+    try {
+      const panel = root.appendParent(container, "Panel");
+      const frame = appendIFrameParent(panel, iframe, "Frame", { targetOrigin: "*" });
+      panel.remove();
+      expect(frame.node.iframeDelegateFocus).toBeUndefined();
+      expect(iframe.hasAttribute("data-foquery-iframe-parent")).toBe(false);
+    } finally {
+      root.dispose();
     }
   });
 

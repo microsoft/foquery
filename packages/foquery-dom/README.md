@@ -11,6 +11,8 @@ Creates a root node bound to a container element. Derives the `window` reference
 ```ts
 const domRoot = new FoQueryDOMRoot(container, "Root");
 domRoot.query("//main/SelectedItem");
+domRoot.getParentForElement(document.activeElement); // innermost owner, even without a leaf
+domRoot.history("//main", true); // live targets in main and its descendants, newest first
 domRoot.requestFocus("//main/SelectedItem");
 domRoot.dispose(); // cancel pending focus requests and detach this root's bindings and observer
 ```
@@ -26,8 +28,11 @@ const header = domRoot.appendParent(headerEl, "header");
 const nav = header.appendParent(navEl, "nav", "./SelectedItem"); // with string focus
 
 nav.rename("navigation");
+nav.history(); // direct visits only
 nav.remove();
 ```
+
+Pass `{ historyLimit: 30, allowHistoryDuplicates: false }` as the third argument of `new FoQueryDOMRoot` or the fourth argument of `appendParent` to configure history. Parent settings override root defaults. `domRoot.requestFocus("history(//header, true)[1]")` restores the most recent live target in the header subtree.
 
 ### FoQueryDOMLeaf
 
@@ -60,7 +65,9 @@ Nodes are tagged with data attributes for identification:
 
 ## Auto-cleanup
 
-When a DOM element with `data-foquery-parent` or `data-foquery-leaf` (including iframes added with `appendIFrameParent`) is removed from the root container (including nested removals), the `MutationObserver` on the root automatically calls `remove()` on the corresponding node. Elements moved within the same root and bindings owned by a separate nested root are left attached. When moving an element out of one root and into another, you can register it in the new root immediately, without waiting for the old observer to run.
+Calling `remove()` on a DOM parent also tears down its logical descendants, including leaves and iframe bindings, even if their elements remain mounted.
+
+When an element leaves the root container, the root's `MutationObserver` calls `remove()` on all its bindings and those of its DOM descendants. Elements moved within the same root and bindings owned by a separate nested root are left attached. The observer rechecks membership before each removal so a subscriber can reinsert a sibling without losing its binding. Registering a moved element in a new root immediately releases all of its registrations in roots it left, without waiting for their observers.
 
 ## Optional iframe API
 

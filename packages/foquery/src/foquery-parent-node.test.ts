@@ -2,7 +2,7 @@
  * Copyright (c) Microsoft Corporation. All rights reserved.
  * Licensed under the MIT License.
  */
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, onTestFinished } from "vitest";
 import { FoQueryRootNode } from "./foquery-root-node";
 import { FoQueryParentNode } from "./foquery-parent-node";
 import { FoQueryLeafNode } from "./foquery-leaf-node";
@@ -26,11 +26,14 @@ describe("FoQueryParentNode", () => {
     const other = new FoQueryRootNode(window);
     const parent = new FoQueryParentNode("Parent", owner.root);
     const leaf = new FoQueryLeafNode(["Item"], owner.root);
-    const button = document.createElement("button");
+    const button = document.body.appendChild(document.createElement("button"));
+    onTestFinished(() => button.remove());
     expect(() => other.appendParent(parent)).toThrow(/root/i);
     expect(() => other.appendLeaf(leaf, button)).toThrow(/root/i);
     owner.appendParent(parent);
     parent.appendLeaf(leaf, button);
+    expect(() => other.appendParent(parent)).toThrow(/root/i);
+    expect(() => other.appendLeaf(leaf, button)).toThrow(/root/i);
     expect(owner.query("./Parent/Item")).toHaveLength(1);
     expect(other.query("./*")).toHaveLength(0);
   });
@@ -120,7 +123,8 @@ describe("FoQueryParentNode", () => {
     const nav = new FoQueryParentNode("nav", rootNode.root);
     header.appendParent(nav);
 
-    const el = document.createElement("button");
+    const el = document.body.appendChild(document.createElement("button"));
+    onTestFinished(() => el.remove());
     const leaf = new FoQueryLeafNode(["SelectedItem"], rootNode.root);
     nav.appendLeaf(leaf, el);
 

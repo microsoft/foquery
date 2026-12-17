@@ -8,11 +8,49 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { RequestStatus } from "foquery";
 import { FoQueryProvider } from "./foquery-provider";
+import { FoQueryProvider as DevelopmentProvider } from "./foquery-provider.development";
 import { FoQueryParent } from "./foquery-parent";
 import { useFoQuery } from "./use-foquery";
 import { FoQueryContext, FoQueryContextProps } from "./foquery-context";
 
 describe("FoQueryProvider", () => {
+  it.each([
+    ["production", 0, FoQueryProvider],
+    ["production", 2, FoQueryProvider],
+    ["development", 0, DevelopmentProvider],
+    ["development", 2, DevelopmentProvider],
+  ] as const)(
+    "%s provider applies historyLimit=%i before child autofocus",
+    (_, limit, Provider) => {
+      let context: FoQueryContextProps | undefined;
+      function Input() {
+        context = React.useContext(FoQueryContext);
+        const ref = useFoQuery<HTMLInputElement>(["Editor"]);
+        return <input ref={ref} autoFocus />;
+      }
+      const container = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(container);
+      const render = (historyLimit: number, show: boolean) =>
+        flushSync(() =>
+          root.render(
+            <Provider window={window} historyLimit={historyLimit}>
+              {show && <Input />}
+            </Provider>,
+          ),
+        );
+      try {
+        render(limit ? 0 : 2, false);
+        render(limit, true);
+        expect(document.activeElement).toBe(container.firstChild);
+        if (!limit) render(2, true);
+        expect(context!.history()).toEqual(limit ? [container.firstChild] : []);
+      } finally {
+        root.unmount();
+        container.remove();
+      }
+    },
+  );
+
   it("moves an existing subtree to the new root without remounting the DOM", () => {
     let context: FoQueryContextProps | undefined;
     function Child() {
@@ -28,6 +66,7 @@ describe("FoQueryProvider", () => {
       );
     }
     const container = document.createElement("div");
+    document.body.append(container);
     const root = createRoot(container);
     const render = (rootName: string) =>
       flushSync(() =>
@@ -44,15 +83,14 @@ describe("FoQueryProvider", () => {
       const button = container.firstElementChild;
       render("Second");
       expect(pending.status).toBe(RequestStatus.Canceled);
-      expect(context!.query("/Second/Panel/Item")[0]?.foQueryLeafNode?.element.deref()).toBe(
-        button,
-      );
+      expect(context!.query("/Second/Panel/Item")[0]?.foQueryLeafNode?.element).toBe(button);
       expect(previous.query("./*")).toHaveLength(0);
       const current = context;
       render("Second");
       expect(context).toBe(current);
     } finally {
       root.unmount();
+      container.remove();
     }
   });
 

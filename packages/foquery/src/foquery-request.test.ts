@@ -2,15 +2,360 @@
  * Copyright (c) Microsoft Corporation. All rights reserved.
  * Licensed under the MIT License.
  */
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, onTestFinished, vi } from "vitest";
 import { FoQueryRootNode } from "./foquery-root-node";
 import { FoQueryParentNode } from "./foquery-parent-node";
 import { FoQueryLeafNode } from "./foquery-leaf-node";
 import { FoQueryRequest } from "./foquery-request";
+import { createFrameDelegation } from "./iframe-delegation";
 import { RequestStatus } from "./consts";
 import type * as Types from "./types";
 
+function mountButton() {
+  const button = document.body.appendChild(document.createElement("button"));
+  onTestFinished(() => button.remove());
+  return button;
+}
+
 describe("FoQueryRequest", () => {
+  it("does not restore a control moved into another region by a check", async () => {
+    const root = new FoQueryRootNode(window);
+    const first = new FoQueryParentNode("First", root.root);
+    const second = new FoQueryParentNode("Second", root.root);
+    root.appendParent(first);
+    root.appendParent(second);
+    const section = document.body.appendChild(document.createElement("section"));
+    const other = section.appendChild(document.createElement("div"));
+    const item = section.appendChild(mountButton());
+    onTestFinished(() => {
+      root.dispose();
+      section.remove();
+    });
+    first.bindRegion(section);
+    second.bindRegion(other);
+    item.focus();
+    item.blur();
+    first.registerCheck(() => {
+      other.append(item);
+      return true;
+    });
+    second.registerCheck(() => false);
+    const request = first.requestFocus("history(.)[1]", { timeout: 160 });
+    await expect(request.promise).resolves.toBe(RequestStatus.TimedOut);
+    expect(document.activeElement).not.toBe(item);
+  });
+
+  it.each(["//Panel", "history(//Panel)[2]"])(
+    "rechecks the position of %s when a check removes a more recent visit",
+    async (path) => {
+      const root = new FoQueryRootNode(window);
+      const panel = new FoQueryParentNode("Panel", root.root, { focus: "history(.)[2]" });
+      root.appendParent(panel);
+      const [a, b, c] = [mountButton(), mountButton(), mountButton()];
+      for (const item of [a, b, c]) {
+        panel.appendLeaf(new FoQueryLeafNode(["Item"], root.root), item);
+        item.focus();
+      }
+      const attempted = vi.spyOn(b, "focus");
+      panel.registerCheck(() => {
+        c.remove();
+        return true;
+      });
+      await expect(root.requestFocus(path, { timeout: 600 }).promise).resolves.toBe(
+        RequestStatus.Succeeded,
+      );
+      expect(attempted).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(a);
+    },
+  );
+
+  it("stops checking ancestors when a leaf check disconnects its target", async () => {
+    const root = new FoQueryRootNode(window);
+    const panel = new FoQueryParentNode("Panel", root.root);
+    const leaf = new FoQueryLeafNode(["Item"], root.root);
+    root.appendParent(panel);
+    panel.appendLeaf(leaf, mountButton());
+    leaf.registerCheck((el) => {
+      el.remove();
+      return true;
+    });
+    const check = vi.fn(() => true);
+    panel.registerCheck(check);
+    root.registerCheck(check);
+    await expect(root.requestFocus("//Item", { timeout: 120 }).promise).resolves.toBe(
+      RequestStatus.TimedOut,
+    );
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it("honors the containing leaf check across an open shadow root", async () => {
+    const root = new FoQueryRootNode(window);
+    const panel = new FoQueryParentNode("Panel", root.root);
+    const host = document.body.appendChild(document.createElement("div"));
+    onTestFinished(() => {
+      root.dispose();
+      host.remove();
+    });
+    const inner = host.attachShadow({ mode: "open" }).appendChild(document.createElement("button"));
+    root.appendParent(panel);
+    panel.bindRegion(host);
+    const leaf = new FoQueryLeafNode(["Host"], root.root);
+    panel.appendLeaf(leaf, host);
+    const check = vi.fn(() => false);
+    leaf.registerCheck(check);
+    inner.focus();
+    inner.blur();
+    expect(panel.history()).toEqual([inner]);
+    await expect(panel.requestFocus("history(.)[1]", { timeout: 120 }).promise).resolves.toBe(
+      RequestStatus.TimedOut,
+    );
+    expect(check).toHaveBeenCalledWith(inner);
+    expect(host.shadowRoot?.activeElement).toBeNull();
+  });
+
+  it.each(["focusin", "mousedown"])("cancels a queued request on same-turn %s", async (event) => {
+    const root = new FoQueryRootNode(window);
+    const target = mountButton();
+    const other = mountButton();
+    root.appendLeaf(new FoQueryLeafNode(["Item"], root.root), target);
+    const previous = root.requestFocus("//Missing");
+    const next = root.requestFocus("//Item", { timeout: 500 });
+    if (event === "focusin") other.focus();
+    else other.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    await expect(previous.promise).resolves.toBe(RequestStatus.Canceled);
+    await expect(next.promise).resolves.toBe(RequestStatus.Canceled);
+    expect(document.activeElement).not.toBe(target);
+  });
+
+  it("keeps parent arbiter alternatives even when the preferred leaf is disabled", async () => {
+    const root = new FoQueryRootNode(window);
+    const disabled = mountButton();
+    const live = mountButton();
+    const panel = new FoQueryParentNode("Panel", root.root, {
+      focus: "./Item",
+      arbiter: (items) => items.find((item) => item.foQueryLeafNode?.element === disabled)!,
+    });
+    root.appendParent(panel);
+    disabled.disabled = true;
+    for (const item of [disabled, live])
+      panel.appendLeaf(new FoQueryLeafNode(["Item"], root.root), item);
+    live.focus();
+    live.blur();
+    const request = root.requestFocus("//Panel", { timeout: 500 });
+    expect(request.diagnostics?.winner?.foQueryLeafNode?.element).toBe(disabled);
+    await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+    expect(document.activeElement).toBe(live);
+  });
+
+  it("updates progressive history when an equally deep union branch replaces the first", async () => {
+    const root = new FoQueryRootNode(window);
+    onTestFinished(() => root.dispose());
+    const a = new FoQueryParentNode("A", root.root);
+    root.appendParent(a);
+    const request = root.requestFocus("history(//A/Row | //B/Row)[2]", { timeout: 2000 });
+    const last = () => request.diagnostics?.events.at(-1);
+    await vi.waitFor(() => expect(last()).toMatchObject({ type: "partial-match", xpath: "//A" }));
+    a.remove();
+    root.appendParent(new FoQueryParentNode("B", root.root));
+    await vi.waitFor(() => expect(last()).toMatchObject({ type: "partial-match", xpath: "//B" }));
+    expect(request.status).toBe(RequestStatus.Waiting);
+  });
+
+  it("reports degradation when an incomplete indexed history loses its only DOM visit", async () => {
+    const root = new FoQueryRootNode(window);
+    onTestFinished(() => root.dispose());
+    const rows = new FoQueryParentNode("Rows", root.root);
+    root.appendParent(rows);
+    const button = mountButton();
+    rows.appendLeaf(new FoQueryLeafNode(["Item"], root.root), button);
+    button.focus();
+    const request = root.requestFocus("history(//Rows)[2]", { timeout: 2000 });
+    const last = () => request.diagnostics?.events.at(-1);
+    await vi.waitFor(() => expect(last()).toMatchObject({ xpath: "history(//Rows)" }));
+    button.remove();
+    await vi.waitFor(() => expect(last()).toMatchObject({ type: "degraded", xpath: "//Rows" }));
+    expect(request.status).toBe(RequestStatus.Waiting);
+  });
+
+  it.each(["//Item", "history(.)[1]"])(
+    "does not count no-op %s requests as new visits",
+    async (path) => {
+      const root = new FoQueryRootNode(window, "Root", { allowHistoryDuplicates: true });
+      const target = mountButton();
+      root.appendLeaf(new FoQueryLeafNode(["Item"], root.root), target);
+      target.focus();
+      for (let i = 0; i < 2; i++) {
+        await expect(root.requestFocus(path, { timeout: 500 }).promise).resolves.toBe(
+          RequestStatus.Succeeded,
+        );
+        expect(root.history()).toEqual([target]);
+      }
+      target.blur();
+      target.focus();
+      expect(root.history()).toEqual([target, target]);
+    },
+  );
+
+  it("progresses through history selectors and visits without focusing a partial match", async () => {
+    const root = new FoQueryRootNode(window);
+    const chat = new FoQueryParentNode("Chat", root.root);
+    const list = new FoQueryParentNode("List", root.root);
+    const first = mountButton();
+    const second = mountButton();
+    const path = "history(//Chat/List | //Other, false, true, 2)";
+    const request = root.requestFocus(`${path}[2]`, { timeout: 1500 });
+    const expectProgress = async (xpath: string, type = "partial-match") => {
+      await vi.waitFor(() =>
+        expect(request.diagnostics?.events.at(-1)).toMatchObject({ type, xpath }),
+      );
+      expect(request.status).toBe(RequestStatus.Waiting);
+      expect(document.activeElement).not.toBe(first);
+    };
+    try {
+      root.appendParent(chat);
+      await expectProgress("//Chat");
+      chat.appendParent(list);
+      await expectProgress("//Chat/List");
+      list.remove();
+      await expectProgress("//Chat", "degraded");
+      chat.appendParent(list);
+      const a = new FoQueryLeafNode(["First"], root.root);
+      const b = new FoQueryLeafNode(["Second"], root.root);
+      list.appendLeaf(a, first);
+      list.appendLeaf(b, second);
+      a.onFocusIn();
+      await expectProgress(path);
+      b.onFocusIn();
+      await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+      expect(document.activeElement).toBe(first);
+    } finally {
+      root.dispose();
+    }
+  });
+
+  it.each([1, 2])(
+    "rematches blocked history position %i when the newest visit disconnects",
+    async (position) => {
+      const root = new FoQueryRootNode(window);
+      const oldest = mountButton();
+      const first = mountButton();
+      const second = mountButton();
+      root.appendLeaf(new FoQueryLeafNode(["Oldest"], root.root), oldest);
+      root.appendLeaf(new FoQueryLeafNode(["A"], root.root), first);
+      root.appendLeaf(new FoQueryLeafNode(["B"], root.root), second);
+      oldest.focus();
+      first.focus();
+      second.focus();
+      const release = root.registerCheck(() => false);
+      const request = root.requestFocus(`history(.)[${position}]`, { timeout: 500 });
+      second.remove();
+      release();
+      await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+      expect(document.activeElement).toBe(position === 1 ? first : oldest);
+    },
+  );
+
+  it("ranks sibling parents by recency without reordering their ascending histories", async () => {
+    const root = new FoQueryRootNode(window);
+    const buttons = [mountButton(), mountButton(), mountButton(), mountButton()];
+    for (const pair of [buttons.slice(0, 2), buttons.slice(2)]) {
+      const pane = new FoQueryParentNode("Pane", root.root, { focus: "history(., false, false)" });
+      root.appendParent(pane);
+      for (const button of pair) {
+        pane.appendLeaf(new FoQueryLeafNode(["Item"], root.root), button);
+        button.focus();
+      }
+    }
+    await expect(root.requestFocus("//Pane", { timeout: 500 }).promise).resolves.toBe(
+      RequestStatus.Succeeded,
+    );
+    expect(document.activeElement).toBe(buttons[2]);
+  });
+
+  it("waits for a removed parent to reattach before focusing a connected descendant", async () => {
+    const root = new FoQueryRootNode(window);
+    const panel = new FoQueryParentNode("Panel", root.root);
+    root.appendParent(panel);
+    const button = mountButton();
+    panel.appendLeaf(new FoQueryLeafNode(["Item"], root.root), button);
+    const release = panel.registerCheck(() => false);
+    const request = panel.requestFocus("./Item", { timeout: 500 });
+    panel.remove();
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(request.status).toBe(RequestStatus.Waiting);
+    expect(document.activeElement).not.toBe(button);
+    root.appendParent(panel);
+    await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+  });
+
+  it("skips a detached focus override without delaying a live alternative", async () => {
+    const root = new FoQueryRootNode(window);
+    const override = vi.fn(() => true);
+    root.appendLeaf(
+      new FoQueryLeafNode(["Item"], root.root, override),
+      document.createElement("button"),
+    );
+    const live = mountButton();
+    root.appendLeaf(new FoQueryLeafNode(["Item"], root.root), live);
+    const request = root.requestFocus("//Item", { timeout: 25 });
+    await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+    expect(override).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(live);
+  });
+
+  it("restores unregistered controls from indexed history and relative parent focus paths", async () => {
+    const root = new FoQueryRootNode(window);
+    const chat = new FoQueryParentNode("Chat", root.root, { focus: "history(., true, false, 1)" });
+    const messages = new FoQueryParentNode("Messages", root.root);
+    root.appendParent(chat);
+    chat.appendParent(messages);
+    const section = document.body.appendChild(document.createElement("section"));
+    const unbind = messages.bindRegion(section);
+    const first = section.appendChild(document.createElement("button"));
+    const second = section.appendChild(document.createElement("input"));
+    try {
+      first.focus();
+      second.focus();
+      const request = root.requestFocus("history(//Chat/Messages, false, true, 10)[2]", {
+        timeout: 500,
+      });
+      expect(await request.promise).toBe(RequestStatus.Succeeded);
+      expect(document.activeElement).toBe(first);
+      expect(messages.history()).toEqual([first, second]);
+      expect(await root.requestFocus("//Chat", { timeout: 500 }).promise).toBe(
+        RequestStatus.Succeeded,
+      );
+      expect(document.activeElement).toBe(second);
+    } finally {
+      unbind();
+      section.remove();
+    }
+  });
+
+  it("applies checks and custom focus callbacks to history requests for registered leaves", async () => {
+    const root = new FoQueryRootNode(window);
+    const button = document.body.appendChild(document.createElement("button"));
+    const focus = vi.fn(() => false);
+    const leaf = new FoQueryLeafNode(["Item"], root.root, focus);
+    root.appendLeaf(leaf, button);
+    try {
+      button.focus();
+      button.blur();
+      const unblock = leaf.registerCheck(() => false);
+      const request = root.requestFocus("history(.)[1]", { timeout: 500 });
+      expect(request.status).toBe(RequestStatus.Waiting);
+      expect(focus).not.toHaveBeenCalled();
+      unblock();
+      expect(await request.promise).toBe(RequestStatus.Succeeded);
+      expect(focus).toHaveBeenCalledOnce();
+      expect(document.activeElement).toBe(button);
+    } finally {
+      leaf.remove();
+      button.remove();
+    }
+  });
+
   it("focuses a leaf matched by xpath", async () => {
     const rootNode = new FoQueryRootNode(window);
     const main = new FoQueryParentNode("main", rootNode.root);
@@ -35,7 +380,7 @@ describe("FoQueryRequest", () => {
     const main = new FoQueryParentNode("main", rootNode.root);
     rootNode.appendParent(main);
 
-    const el = document.createElement("button");
+    const el = mountButton();
     const customFocus = vi.fn().mockReturnValue(true);
     const leaf = new FoQueryLeafNode(["SelectedItem"], rootNode.root, customFocus);
     main.appendLeaf(leaf, el);
@@ -193,7 +538,9 @@ describe("FoQueryRequest", () => {
 
   it("calls parent arbiter when string focus yields multiple candidates", async () => {
     const rootNode = new FoQueryRootNode(window);
-    const arbiter = vi.fn((candidates: Types.XmlElement[]) => candidates[candidates.length - 1]);
+    const arbiter = vi.fn(
+      (candidates: Types.FoQueryXmlElement[]) => candidates[candidates.length - 1],
+    );
     const main = new FoQueryParentNode("main", rootNode.root, { focus: "./*", arbiter });
     rootNode.appendParent(main);
 
@@ -285,12 +632,12 @@ describe("FoQueryRequest", () => {
     expect(request.diagnostics!.matchedElements.length).toBe(1);
     expect(request.diagnostics!.candidates.length).toBe(1);
     expect(request.diagnostics!.winner).toBeDefined();
-    expect(request.diagnostics!.winner!.foQueryLeafNode!.element.deref()).toBe(el);
+    expect(request.diagnostics!.winner!.foQueryLeafNode!.element).toBe(el);
     document.body.removeChild(el);
   });
 
   it("never focuses an arbiter's stale selection from an earlier query", async () => {
-    let remembered: Types.XmlElement | undefined;
+    let remembered: Types.FoQueryXmlElement | undefined;
     const root = new FoQueryRootNode(window, "Root", {
       arbiter: (choices) => (remembered ??= choices[0]),
     });
@@ -300,7 +647,7 @@ describe("FoQueryRequest", () => {
     try {
       for (const name of ["Old", "Current"]) {
         root.appendLeaf(new FoQueryLeafNode([name], root.root), name === "Old" ? old : current);
-        root.appendLeaf(new FoQueryLeafNode([name], root.root), document.createElement("button"));
+        root.appendLeaf(new FoQueryLeafNode([name], root.root), mountButton());
       }
       await root.requestFocus("//Old").promise;
       const request = root.requestFocus("//Current", { timeout: 500 });
@@ -323,7 +670,7 @@ describe("FoQueryRequest", () => {
     blocked.registerCheck(() => false);
     const button = document.createElement("button");
     document.body.append(button);
-    root.appendLeaf(blocked, document.createElement("button"));
+    root.appendLeaf(blocked, mountButton());
     root.appendLeaf(new FoQueryLeafNode(["Item"], root.root), button);
     try {
       const request = root.requestFocus("//Item", { timeout: 500 });
@@ -336,7 +683,7 @@ describe("FoQueryRequest", () => {
   });
 
   it("diagnostics shows all candidates and arbiter winner", async () => {
-    const rootArbiter = vi.fn((candidates: Types.XmlElement[]) => candidates[1]);
+    const rootArbiter = vi.fn((candidates: Types.FoQueryXmlElement[]) => candidates[1]);
     const rootNode = new FoQueryRootNode(window, "Root", { arbiter: rootArbiter });
 
     const header = new FoQueryParentNode("header", rootNode.root);
@@ -356,7 +703,7 @@ describe("FoQueryRequest", () => {
 
     expect(request.diagnostics!.matchedElements.length).toBe(2);
     expect(request.diagnostics!.candidates.length).toBe(2);
-    expect(request.diagnostics!.winner!.foQueryLeafNode!.element.deref()).toBe(el2);
+    expect(request.diagnostics!.winner!.foQueryLeafNode!.element).toBe(el2);
     document.body.removeChild(el1);
     document.body.removeChild(el2);
   });
@@ -493,7 +840,7 @@ describe("FoQueryRequest", () => {
 
   it("passes candidates sorted by lastFocused to arbiter", async () => {
     const capturedOrder: (number | undefined)[] = [];
-    const rootArbiter = vi.fn((candidates: Types.XmlElement[]) => {
+    const rootArbiter = vi.fn((candidates: Types.FoQueryXmlElement[]) => {
       for (const c of candidates) {
         capturedOrder.push(c.foQueryLeafNode?.lastFocused);
       }
@@ -839,7 +1186,7 @@ describe("FoQueryRequest", () => {
     vi.useFakeTimers();
     const request = root.requestFocus("//Panel/Item");
     try {
-      panel.appendLeaf(new FoQueryLeafNode(["Item"], root.root), document.createElement("button"));
+      panel.appendLeaf(new FoQueryLeafNode(["Item"], root.root), mountButton());
       vi.advanceTimersByTime(30);
       expect(request.diagnostics?.events.map((event) => event.type)).toEqual([
         "matched-pending-checks",
@@ -1592,7 +1939,7 @@ describe("FoQueryRequest", () => {
   it("defers newly registered checks to the next attempt instead of revisiting a live set", async () => {
     const root = new FoQueryRootNode(window);
     const leaf = new FoQueryLeafNode(["Item"], root.root, () => true);
-    root.appendLeaf(leaf, document.createElement("button"));
+    root.appendLeaf(leaf, mountButton());
     const check = vi.fn(() => {
       if (check.mock.calls.length === 1) {
         unregister();
@@ -1610,7 +1957,7 @@ describe("FoQueryRequest", () => {
     const leaf = new FoQueryLeafNode(["Item", "Selected", "Default"], root.root);
     const check = vi.fn(() => false);
     leaf.registerCheck(check);
-    root.appendLeaf(leaf, document.createElement("button"));
+    root.appendLeaf(leaf, mountButton());
     vi.useFakeTimers();
     const request = root.requestFocus("./*");
     try {
@@ -1629,10 +1976,7 @@ describe("FoQueryRequest", () => {
     const check = vi.fn(() => false);
     root.registerCheck(check);
     for (let i = 0; i < 100; i++) {
-      root.appendLeaf(
-        new FoQueryLeafNode([`Item${i}`], root.root),
-        document.createElement("button"),
-      );
+      root.appendLeaf(new FoQueryLeafNode([`Item${i}`], root.root), mountButton());
     }
     vi.useFakeTimers();
     const request = root.requestFocus("./*");
@@ -1654,7 +1998,7 @@ describe("FoQueryRequest", () => {
     blocked.registerCheck(() => false);
     const fallback = document.createElement("button");
     document.body.append(fallback);
-    root.appendLeaf(blocked, document.createElement("button"));
+    root.appendLeaf(blocked, mountButton());
     root.appendLeaf(new FoQueryLeafNode(["Item"], root.root), fallback);
     vi.useFakeTimers();
     const request = root.requestFocus("//Item");
@@ -2042,6 +2386,7 @@ describe("FoQueryRequest", () => {
 
     // Hold the active slot by making the active request wait for a delegated focus result.
     let finishDelegated: ((status: Types.RequestStatus) => void) | undefined;
+    main.node.createFrameDelegation = createFrameDelegation;
     main.node.iframeDelegateFocus = (xpath) => {
       const request: Types.Request = {
         xpath,
@@ -2057,8 +2402,9 @@ describe("FoQueryRequest", () => {
       };
       return request;
     };
-    const remote = rootNode.root.xmlDoc.createElement("Remote") as Types.XmlElement;
-    const iframe = document.createElement("iframe");
+    const remote = rootNode.root.xmlDoc.createElement("Remote") as Types.FoQueryXmlElement;
+    const iframe = document.body.appendChild(document.createElement("iframe"));
+    onTestFinished(() => iframe.remove());
     remote.foQueryRemoteFrameRef = {
       iframeParentNode: main.node,
       iframeElement: new WeakRef(iframe),
@@ -2097,6 +2443,7 @@ describe("FoQueryRequest", () => {
     rootNode.appendParent(main);
 
     let finishDelegated: ((status: Types.RequestStatus) => void) | undefined;
+    main.node.createFrameDelegation = createFrameDelegation;
     main.node.iframeDelegateFocus = (xpath) => {
       const request: Types.Request = {
         xpath,
@@ -2112,10 +2459,12 @@ describe("FoQueryRequest", () => {
       };
       return request;
     };
-    const remote = rootNode.root.xmlDoc.createElement("Remote") as Types.XmlElement;
+    const remote = rootNode.root.xmlDoc.createElement("Remote") as Types.FoQueryXmlElement;
+    const iframe = document.body.appendChild(document.createElement("iframe"));
+    onTestFinished(() => iframe.remove());
     remote.foQueryRemoteFrameRef = {
       iframeParentNode: main.node,
-      iframeElement: new WeakRef(document.createElement("iframe")),
+      iframeElement: new WeakRef(iframe),
       frameId: "frame",
       targetOrigin: "*",
       childXPath: "//Remote",
@@ -2223,8 +2572,6 @@ describe("FoQueryRequest", () => {
   });
 
   describe("garbage-collected elements", () => {
-    const collected = { deref: () => undefined } as unknown as WeakRef<HTMLElement>;
-
     it("skips a leaf whose element was collected and focuses a live match", async () => {
       const rootNode = new FoQueryRootNode(window);
       const main = new FoQueryParentNode("main", rootNode.root);
@@ -2238,7 +2585,7 @@ describe("FoQueryRequest", () => {
       main.appendLeaf(live, liveButton);
       live.onFocusIn();
       dead.onFocusIn();
-      dead.leaf.element = collected;
+      vi.spyOn(dead.leaf, "element", "get").mockReturnValue(undefined);
 
       try {
         const request = new FoQueryRequest("//main/Item", rootNode.root, { timeout: 500 });
@@ -2257,7 +2604,7 @@ describe("FoQueryRequest", () => {
       rootNode.appendParent(main);
       const dead = new FoQueryLeafNode(["Item"], rootNode.root);
       main.appendLeaf(dead, document.createElement("button"));
-      dead.leaf.element = collected;
+      vi.spyOn(dead.leaf, "element", "get").mockReturnValue(undefined);
       const liveButton = document.createElement("button");
       document.body.append(liveButton);
 
@@ -2308,10 +2655,7 @@ describe("FoQueryRequest", () => {
           root.appendParent(new FoQueryParentNode("Extra", root.root));
         return true;
       });
-      root.appendLeaf(
-        new FoQueryLeafNode(["Item"], root.root, focus),
-        document.createElement("button"),
-      );
+      root.appendLeaf(new FoQueryLeafNode(["Item"], root.root, focus), mountButton());
       const request = root.requestFocus("//Item");
       await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
       expect(focus).toHaveBeenCalledTimes(1);
@@ -2393,6 +2737,21 @@ describe("FoQueryRequest", () => {
       }
     });
 
+    it("keeps a pending request alive when a registered leaf connects later", async () => {
+      const root = new FoQueryRootNode(window);
+      const button = document.createElement("button");
+      root.appendLeaf(new FoQueryLeafNode(["Item"], root.root), button);
+      const request = root.requestFocus("//Item", { timeout: 500 });
+      try {
+        expect(root.query("//Item")).toEqual([]);
+        document.body.append(button);
+        await expect(request.promise).resolves.toBe(RequestStatus.Succeeded);
+        expect(document.activeElement).toBe(button);
+      } finally {
+        button.remove();
+      }
+    });
+
     it("times out instead of reporting success for an element that never takes focus", async () => {
       const rootNode = new FoQueryRootNode(window);
       const detached = document.createElement("button");
@@ -2467,7 +2826,7 @@ describe("FoQueryRequest", () => {
       "does not focus after a %s callback cancels its request",
       async (stage) => {
         const root = new FoQueryRootNode(window);
-        const button = document.createElement("button");
+        const button = mountButton();
         const focus = vi.spyOn(button, "focus");
         const request = root.requestFocus("//Item", { timeout: 1000 });
         const cancel = () => {
@@ -2507,7 +2866,9 @@ describe("FoQueryRequest", () => {
       }
     });
 
-    function setUp(rootOptions?: { arbiter?: (c: Types.XmlElement[]) => Types.XmlElement }) {
+    function setUp(rootOptions?: {
+      arbiter?: (c: Types.FoQueryXmlElement[]) => Types.FoQueryXmlElement;
+    }) {
       const rootNode = new FoQueryRootNode(window, "Root", rootOptions);
       const first = document.createElement("button");
       const second = document.createElement("button");
@@ -2660,7 +3021,7 @@ describe("FoQueryRequest", () => {
       const leaf = new FoQueryLeafNode(["Item"], rootNode.root);
       const other = new FoQueryLeafNode(["Item"], rootNode.root);
       rootNode.appendLeaf(leaf, el);
-      rootNode.appendLeaf(other, document.createElement("button"));
+      rootNode.appendLeaf(other, mountButton());
       leaf.leaf.lastFocused = 2;
       const reportErrorSpy = vi.spyOn(window, "reportError").mockImplementation(() => {});
 

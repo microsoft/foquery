@@ -14,9 +14,11 @@ A library for building and querying a parallel XML tree that mirrors a UI compon
 
 `foquery`, `foquery-react`, and `foquery-dom` support both ES modules (`import`) and CommonJS (`require`), including their optional subpaths. CommonJS Jest tests can load them without transforming FoQuery in `node_modules`.
 
+Both formats target ES2022 and use native private fields and methods (`#`). If your runtime cannot parse this syntax, include the FoQuery packages in your transpilation step. Focus tracking also requires `WeakRef`.
+
 ## Iframe support
 
-Iframe integration is available from optional subpath imports so the default packages stay tree-shakeable when cross-frame focus is not used:
+Iframe messaging and focus delegation live in optional `/iframe` entry points. The default packages do not load them. A pending request can start before the first iframe mounts and delegate focus when its snapshot arrives:
 
 ```ts
 import { FoQueryIFrameParentNode, connectFoQueryChildFrame } from "foquery/iframe";
@@ -99,6 +101,18 @@ root.query("//content//SelectedItem"); // all SelectedItems under content
 root.query("//compose/SelectedItem"); // Send button
 root.requestFocus("//content/messages/compose/SelectedItem"); // focus the Send button
 ```
+
+### Focus history
+
+Each parent remembers its 30 most recently focused distinct DOM elements by default, even without named leaves. Only the closest parent stores each visit. To include child regions, pass `true` as the second argument.
+
+```ts
+root.history("//Chat/Messages", false, true, 10); // newest 10 direct targets
+root.query("history(//Chat/Messages, false, true, 10)[2]"); // second newest DOM element
+root.requestFocus("history(//Chat, true)[1]"); // restore the most recent target in Chat
+```
+
+`history()` must be the outermost expression. To combine regions, use `history(//Messages | //items)`, not `history(//Messages) | history(//items)`. See [focus history](packages/foquery/README.md#focus-history) for settings, ordering, and [XPath limitations](packages/foquery/README.md#history-expression-limitations).
 
 ## Quick start
 

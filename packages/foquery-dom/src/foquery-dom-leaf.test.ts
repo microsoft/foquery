@@ -26,7 +26,7 @@ describe("FoQueryDOMLeaf", () => {
     const results = domRoot.query("//main/SelectedItem");
     expect(results.length).toBe(1);
     expect(results[0].foQueryLeafNode).toBeDefined();
-    expect(results[0].foQueryLeafNode!.element.deref()).toBe(btnEl);
+    expect(results[0].foQueryLeafNode!.element).toBe(btnEl);
 
     leaf.remove();
     main.remove();

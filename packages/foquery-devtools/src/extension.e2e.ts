@@ -7,33 +7,55 @@ import { test, expect, type Page, type BrowserContext, type Frame } from "@playw
 const APP_URL = "http://127.0.0.1:5173";
 const PANEL_URL = "http://127.0.0.1:5198/panel.html";
 const PRIMARY_FRAME_ID = "example-card-frame";
-const PRIMARY_DEFAULT_REMOTE_KEY = `remote:${PRIMARY_FRAME_ID}:/*/Card/DefaultFocusable`;
-const PRIMARY_NESTED_REMOTE_KEY = `remote:${PRIMARY_FRAME_ID}:/*/Card/NestedArea/NestedCardInIframe/NestedCard/DeepFocusable`;
-const PRIMARY_DEEPEST_REMOTE_KEY = `remote:${PRIMARY_FRAME_ID}:/*/Card/NestedArea/NestedCardInIframe/NestedCard/LevelThreeFrame/LevelThreeCard/DeepestFocusable`;
+const PRIMARY_DEFAULT_REMOTE_KEY = `:${PRIMARY_FRAME_ID}:/*/Card/DefaultFocusable`;
+const PRIMARY_NESTED_REMOTE_KEY = `:${PRIMARY_FRAME_ID}:/*/Card/NestedArea/NestedCardInIframe/NestedCard/DeepFocusable`;
+const PRIMARY_DEEPEST_REMOTE_KEY = `:${PRIMARY_FRAME_ID}:/*/Card/NestedArea/NestedCardInIframe/NestedCard/LevelThreeFrame/LevelThreeCard/DeepestFocusable`;
 const LEVEL_THREE_FOCUS_QUERY =
   "//content/messages/message/CardInIframe//NestedArea/NestedCardInIframe//NestedCard/LevelThreeFrame//LevelThreeCard/DeepestFocusable";
 
-async function setupPanel(context: BrowserContext): Promise<{ app: Page; panel: Page }> {
+async function setupPanel(context: BrowserContext) {
   const app = await context.newPage();
-  await app.addInitScript(() => {
-    const w = window as unknown as Record<string, unknown>;
-    w.__FOQUERY_DEVTOOLS_INSPECTED__ = null;
-    w.inspect = (el: Element) => {
-      w.__FOQUERY_DEVTOOLS_INSPECTED__ = {
-        tagName: el.tagName,
-        title: el.getAttribute("title"),
-        src: el.getAttribute("src"),
-      };
-    };
-  });
   await app.goto(APP_URL);
   await app.waitForFunction(() => (window as unknown as Record<string, unknown>).__FOQUERY_ROOT__);
 
   const panel = await context.newPage();
 
-  // Bridge: panel's chrome.devtools.inspectedWindow.eval → app page.evaluate
-  await panel.exposeFunction("__evalOnApp", async (expression: string): Promise<unknown> => {
-    return app.evaluate((expr: string) => new Function(`return ${expr}`)(), expression);
+  // Use Chrome's actual inspect() command, available only during DevTools evaluation.
+  const session = await context.newCDPSession(app);
+  const contexts = new Map<string, number>();
+  const inspected: string[] = [];
+  session.on("Runtime.executionContextCreated", ({ context }) => {
+    if (context.auxData?.isDefault) contexts.set(context.auxData.frameId, context.id);
+  });
+  session.on("Runtime.inspectRequested", async ({ object }) => {
+    if (!object.objectId) return;
+    const { result } = await session.send("Runtime.callFunctionOn", {
+      objectId: object.objectId,
+      functionDeclaration: "function() { return this.ownerDocument.URL + ':' + this.textContent; }",
+      returnByValue: true,
+    });
+    inspected.push(result.value);
+  });
+  await session.send("Runtime.enable");
+  await panel.exposeFunction("__evalOnApp", async (expression: string, frameURL?: string) => {
+    let contextId: number | undefined;
+    if (frameURL) {
+      const { frameTree } = await session.send("Page.getFrameTree");
+      const frames = [frameTree];
+      for (const frame of frames) frames.push(...(frame.childFrames ?? []));
+      const frame = frames.find(({ frame }) => frame.url === frameURL);
+      contextId = frame && contexts.get(frame.frame.id);
+      if (!contextId) throw new Error(`No context for ${frameURL}`);
+    }
+    const { result, exceptionDetails } = await session.send("Runtime.evaluate", {
+      expression,
+      contextId,
+      includeCommandLineAPI: true,
+      returnByValue: true,
+    });
+    if (exceptionDetails)
+      throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
   });
 
   await panel.addInitScript(() => {
@@ -46,9 +68,12 @@ async function setupPanel(context: BrowserContext): Promise<{ app: Page; panel: 
     w.chrome = {
       devtools: {
         inspectedWindow: {
-          eval: (expression: string, callback: EvalCallback) => {
-            const evalOnApp = w.__evalOnApp as (expr: string) => Promise<unknown>;
-            evalOnApp(expression)
+          eval: (expression: string, options: { frameURL?: string }, callback: EvalCallback) => {
+            const evalOnApp = w.__evalOnApp as (
+              expr: string,
+              frameURL?: string,
+            ) => Promise<unknown>;
+            evalOnApp(expression, options.frameURL)
               .then((result: unknown) => callback(result, undefined))
               .catch((err: Error) =>
                 callback(undefined, { isException: true, value: String(err) }),
@@ -66,7 +91,7 @@ async function setupPanel(context: BrowserContext): Promise<{ app: Page; panel: 
   // Wait for panel to auto-connect and render the tree
   await panel.waitForSelector("#tree .tree-node", { timeout: 10000 });
 
-  return { app, panel };
+  return { app, panel, inspected };
 }
 
 async function waitForExampleFrame(app: Page, role: string): Promise<Frame> {
@@ -82,12 +107,51 @@ async function waitForExampleFrame(app: Page, role: string): Promise<Frame> {
   throw new Error(`Timed out waiting for ${role} example frame`);
 }
 
+async function addRemoteRow(app: Page) {
+  await app.evaluate(async () => {
+    // Load the same development runtime as the example, with a controllable child tree.
+    const runtime = performance
+      .getEntriesByType("resource")
+      .find((entry) => entry.name.includes("/foquery/src/index.development.ts"))!.name;
+    const { FoQueryRootNode, FoQueryParentNode, FoQueryLeafNode } = await import(runtime);
+    const { FoQueryIFrameParentNode, connectFoQueryChildFrame } = await import(
+      new URL("iframe.development.ts", runtime).href
+    );
+    const root = (window as unknown as Record<string, InstanceType<typeof FoQueryRootNode>>)
+      .__FOQUERY_ROOT__;
+    const local = document.body.appendChild(document.createElement("button"));
+    local.textContent = "Local Item";
+    root.appendLeaf(new FoQueryLeafNode(["Item"], root.root), local);
+    const iframe = document.body.appendChild(document.createElement("iframe"));
+    iframe.title = "Row frame";
+    const frameId = "row-frame";
+    root.appendParent(
+      new FoQueryIFrameParentNode("Frame", root.root, iframe, {
+        targetOrigin: location.origin,
+        frameId,
+        verifySource: false,
+      }),
+    );
+    const child = new FoQueryRootNode(iframe.contentWindow);
+    const row = new FoQueryParentNode("Row", child.root);
+    child.appendParent(row);
+    const button = iframe.contentDocument!.body.appendChild(document.createElement("button"));
+    button.textContent = "Remote Item";
+    const leaf = new FoQueryLeafNode(["Item"], child.root);
+    row.appendLeaf(leaf, button);
+    connectFoQueryChildFrame(child, { frameId, parentOrigin: location.origin });
+    Object.assign(window, { renameItem: () => leaf.rename(["Renamed"]) });
+  });
+  return app.frameLocator('iframe[title="Row frame"]').getByRole("button");
+}
+
 test.describe("devtools panel UI against live example app", () => {
   let app: Page;
   let panel: Page;
+  let inspected: string[];
 
   test.beforeEach(async ({ context }) => {
-    ({ app, panel } = await setupPanel(context));
+    ({ app, panel, inspected } = await setupPanel(context));
   });
 
   test.describe("tree view", () => {
@@ -146,14 +210,13 @@ test.describe("devtools panel UI against live example app", () => {
       const remoteMatchKeys = await panel.$$eval("#tree .tree-node", (els) =>
         els
           .map((el) => el.getAttribute("data-match-key"))
-          .filter((key): key is string => key?.startsWith("remote:") ?? false),
+          .filter((key): key is string => key?.startsWith("remote:") ?? false)
+          .map((key) => key.replace(/^remote:\d+/, "")),
       );
 
       expect(remoteMatchKeys).toContain(PRIMARY_DEFAULT_REMOTE_KEY);
       expect(remoteMatchKeys).toContain(PRIMARY_DEEPEST_REMOTE_KEY);
-      expect(remoteMatchKeys).toContain(
-        "remote:example-secondary-card-frame:/*/Card/SecondaryFocusable",
-      );
+      expect(remoteMatchKeys).toContain(":example-secondary-card-frame:/*/Card/SecondaryFocusable");
     });
 
     test("querying a remote iframe leaf highlights it in the tree", async () => {
@@ -168,7 +231,7 @@ test.describe("devtools panel UI against live example app", () => {
           return (
             results === "1 result" &&
             document
-              .querySelector(`.tree-node[data-match-key="${matchKey}"]`)
+              .querySelector(`.tree-node[data-match-key$="${matchKey}"]`)
               ?.classList.contains("xpath-match")
           );
         },
@@ -177,14 +240,101 @@ test.describe("devtools panel UI against live example app", () => {
       );
 
       await expect(
-        panel.locator(`.tree-node[data-match-key="${PRIMARY_DEFAULT_REMOTE_KEY}"]`),
+        panel.locator(`.tree-node[data-match-key$="${PRIMARY_DEFAULT_REMOTE_KEY}"]`),
       ).toHaveClass(/xpath-match/);
     });
   });
 
   test.describe("cross-origin iframe devtools actions", () => {
+    test("a remote parent scopes both the query and focus despite a matching local leaf", async () => {
+      const remote = await addRemoteRow(app);
+      await panel.click('.tree-node-label[data-name="Row"]');
+      await expect(panel.locator("#xpath-context")).toHaveText("<Row>");
+      await panel.fill("#xpath-input", "./Item");
+      await expect(panel.locator("#tree .xpath-match")).toHaveAttribute(
+        "data-match-key",
+        /:row-frame:\/\*\/Row\/Item$/,
+      );
+      await panel.click("#focus-btn");
+      await expect(remote).toBeFocused();
+      await expect(app.getByText("Local Item")).not.toBeFocused();
+      await expect(panel.locator("#tree .selected > .tree-node-label")).toHaveAttribute(
+        "data-name",
+        "Row",
+      );
+    });
+
+    test("a pending relative request follows its remote parent across snapshots", async () => {
+      const remote = await addRemoteRow(app);
+      await panel.click('.tree-node-label[data-name="Row"]');
+      await panel.fill("#xpath-input", "./Renamed");
+      await expect(panel.locator("#xpath-results")).toHaveText("0 results");
+      await panel.press("#xpath-input", "Enter");
+      await expect(panel.locator(".diag-request")).toHaveText("request: ./Renamed");
+      await app.evaluate(() => (window as unknown as { renameItem(): void }).renameItem());
+      await expect(remote).toBeFocused();
+      await expect(panel.locator("#xpath-context")).toHaveText("<Row>");
+    });
+
+    test("mouseleave clears a remote highlight even after the leaf is renamed", async () => {
+      const remote = await addRemoteRow(app);
+      const item = panel.locator('[data-match-key$=":row-frame:/*/Row/Item"] > .tree-node-label');
+      await item.waitFor();
+      // Keep the original label until mouseleave, independent of the panel's poll timer.
+      await panel.click("#connect-btn");
+      await item.hover();
+      const color = "rgb(56, 189, 248)";
+      await expect(remote).toHaveCSS("outline-color", color);
+      await app.evaluate(() => (window as unknown as { renameItem(): void }).renameItem());
+      await app.waitForFunction(() => {
+        const root = (window as unknown as { __FOQUERY_ROOT__: { query(s: string): Element[] } })
+          .__FOQUERY_ROOT__;
+        return root.query("//Row/Renamed").length && !root.query("//Row/Item").length;
+      });
+      await panel.locator("#xpath-input").hover();
+      await expect(remote).not.toHaveCSS("outline-color", color);
+    });
+
+    test("siblings with identical frame IDs and paths keep distinct actions and matches", async () => {
+      await panel.waitForSelector(`.tree-node[data-match-key$="${PRIMARY_DEEPEST_REMOTE_KEY}"]`);
+      const secondary = await waitForExampleFrame(app, "secondary");
+      await secondary.getByRole("button", { name: "Default target" }).waitFor();
+      // Reproduce a collision in the imported snapshot without changing the example app.
+      await app.evaluate(() => {
+        const root = (
+          window as unknown as {
+            __FOQUERY_ROOT__: {
+              root: { subscribe(callback: () => void): void };
+              query(xpath: string): { foQueryRemoteFrameRef: { frameId: string } }[];
+            };
+          }
+        ).__FOQUERY_ROOT__;
+        function collide() {
+          const left = root.query("//CardInIframe//DefaultFocusable")[0];
+          const right = root.query("//SecondaryCardInIframe//DefaultFocusable")[0];
+          if (left && right)
+            left.foQueryRemoteFrameRef.frameId = right.foQueryRemoteFrameRef.frameId;
+        }
+        root.root.subscribe(collide);
+        collide();
+      });
+      const labels = panel.locator(
+        '.tree-node[data-match-key$=":example-secondary-card-frame:/*/Card/DefaultFocusable"] > .tree-node-label',
+      );
+      await expect(labels).toHaveCount(2);
+      await panel.fill("#xpath-input", "//SecondaryCardInIframe//DefaultFocusable");
+      await expect(panel.locator("#tree .xpath-match")).toHaveCount(1);
+      await labels.last().hover();
+      await expect(secondary.getByRole("button", { name: "Default target" })).toHaveCSS(
+        "outline-color",
+        "rgb(56, 189, 248)",
+      );
+      await labels.last().click();
+      await expect.poll(() => inspected[0]).toBe(`${secondary.url()}:Default target`);
+    });
+
     test("remote leaf hover and inspect are routed into the owning iframe chain", async () => {
-      await panel.waitForSelector(`.tree-node[data-match-key="${PRIMARY_DEFAULT_REMOTE_KEY}"]`, {
+      await panel.waitForSelector(`.tree-node[data-match-key$="${PRIMARY_DEFAULT_REMOTE_KEY}"]`, {
         timeout: 10000,
       });
 
@@ -193,7 +343,7 @@ test.describe("devtools panel UI against live example app", () => {
       const levelThreeFrame = await waitForExampleFrame(app, "level-three");
 
       const primaryLeafLabel = panel.locator(
-        `.tree-node[data-match-key="${PRIMARY_DEFAULT_REMOTE_KEY}"] > .tree-node-label`,
+        `.tree-node[data-match-key$="${PRIMARY_DEFAULT_REMOTE_KEY}"] > .tree-node-label`,
       );
       await primaryLeafLabel.hover();
       const primaryButton = primaryFrame.getByRole("button", { name: "Default target" });
@@ -204,7 +354,7 @@ test.describe("devtools panel UI against live example app", () => {
       });
 
       const nestedLeafLabel = panel.locator(
-        `.tree-node[data-match-key="${PRIMARY_NESTED_REMOTE_KEY}"] > .tree-node-label`,
+        `.tree-node[data-match-key$="${PRIMARY_NESTED_REMOTE_KEY}"] > .tree-node-label`,
       );
       await nestedLeafLabel.hover();
       await expect(nestedFrame.getByRole("button", { name: /Deep target/ })).toHaveCSS(
@@ -215,7 +365,7 @@ test.describe("devtools panel UI against live example app", () => {
       await expect(primaryButton).toHaveCSS("margin-left", "13px");
 
       const deepestLeafLabel = panel.locator(
-        `.tree-node[data-match-key="${PRIMARY_DEEPEST_REMOTE_KEY}"] > .tree-node-label`,
+        `.tree-node[data-match-key$="${PRIMARY_DEEPEST_REMOTE_KEY}"] > .tree-node-label`,
       );
       await deepestLeafLabel.hover();
       await expect(levelThreeFrame.getByRole("button", { name: /Deepest target/ })).toHaveCSS(
@@ -228,16 +378,10 @@ test.describe("devtools panel UI against live example app", () => {
         highlightColor,
       );
 
+      await deepestLeafLabel.click();
+      await expect.poll(() => inspected[0]).toContain(`${levelThreeFrame.url()}:Deepest target`);
       await primaryLeafLabel.click();
-      const inspected = await primaryFrame.waitForFunction(() => {
-        const value = (window as unknown as Record<string, unknown>)
-          .__FOQUERY_DEVTOOLS_INSPECTED__ as { tagName?: string; text?: string } | null;
-        return value?.tagName === "BUTTON" ? value : null;
-      });
-
-      expect(await inspected.jsonValue()).toMatchObject({
-        tagName: "BUTTON",
-      });
+      await expect.poll(() => inspected[1]).toBe(`${primaryFrame.url()}:Default target`);
     });
   });
 
@@ -343,6 +487,27 @@ test.describe("devtools panel UI against live example app", () => {
   });
 
   test.describe("xpath query", () => {
+    test("history results are DOM targets, including in a selected parent", async () => {
+      const body = app.getByRole("button", { name: "Body", exact: true });
+      await body.click();
+      await panel.fill("#xpath-input", "history(//compose)[1]");
+      await expect(panel.locator("#xpath-results")).toHaveText("1 result");
+      await expect(panel.locator("#tree .xpath-match")).toHaveCount(0);
+
+      await panel.click('.tree-node-label[data-name="compose"]');
+      await panel.fill("#xpath-input", "history(., true(), false, 3)[2]");
+      await expect(panel.locator("#xpath-results")).toHaveText("0 results");
+      await expect(panel.locator("#focus-btn")).toBeEnabled();
+      await panel.fill("#xpath-input", "history(.)[1]");
+      await expect(panel.locator("#xpath-results")).toHaveText("1 result");
+      await app.evaluate(() => (document.activeElement as HTMLElement).blur());
+      await panel.click("#focus-btn");
+      await expect(body).toBeFocused();
+      await expect(panel.locator("#diagnostics .winner")).toContainText("<button>");
+      await panel.fill("#xpath-input", "history(//compose, invalid)[1]");
+      await expect(panel.locator("#xpath-results")).toHaveText("invalid");
+    });
+
     test("typing a valid query shows result count and enables Focus button", async () => {
       await panel.fill("#xpath-input", "//compose");
       // Wait for debounced query
@@ -701,48 +866,26 @@ test.describe("devtools panel UI against live example app", () => {
 
   test.describe("check callback diagnostics in devtools", () => {
     test("pending check event is not duplicated on tree mutations", async () => {
-      // Uncheck Focus Ready
       await app.uncheck("#focus-ready-toggle");
-
-      // Click Progressive in the app to trigger content rebuild
-      await app.click("text=Progressive");
-
-      // Wait for content to be removed
-      await panel.waitForFunction(
-        () => document.getElementById("xpath-results")?.textContent === "",
-        undefined,
-        { timeout: 3000 },
-      );
-
-      // Type //messages/thread/SelectedItem and Focus
       await panel.fill("#xpath-input", "//messages/thread/SelectedItem");
-      await panel.waitForFunction(
-        () => document.getElementById("focus-btn")?.hasAttribute("disabled") === false,
-        undefined,
-        { timeout: 15000 },
-      );
+      const results = panel.locator("#xpath-results");
+      await expect(results).toHaveText("1 result");
+
+      // The empty search box also reports no matches. Wait for the live leaf
+      // to disappear before issuing the request that will see it reconnect.
+      await app.click("text=Progressive");
+      await expect(results).toHaveText("0 results");
       await panel.click("#focus-btn");
 
-      // Wait for events to appear (SelectedItem matched but blocked by check)
-      await panel.waitForFunction(
-        () => {
-          const headings = document.querySelectorAll("#diagnostics .diag-section h3");
-          return Array.from(headings).some((h) => h.textContent === "Events");
-        },
-        undefined,
-        { timeout: 15000 },
-      );
+      // Partial matches also create an Events section. Wait for the actual check.
+      const pendingItems = panel.locator("#diagnostics .diag-item").filter({
+        hasText: "matched-pending-checks",
+      });
+      await expect(pendingItems).toHaveText([/SelectedItem/], { timeout: 15000 });
 
       // Wait a couple more poll cycles for potential duplicates
       await panel.waitForTimeout(2000);
-
-      // There should be exactly one "matched-pending-checks" entry, not duplicates
-      const pendingItems = await panel.$$eval("#diagnostics .diag-item", (els) =>
-        els.map((el) => el.textContent).filter((t) => t?.includes("matched-pending-checks")),
-      );
-
-      expect(pendingItems.length).toBe(1);
-      expect(pendingItems[0]).toContain("SelectedItem");
+      await expect(pendingItems).toHaveCount(1);
     });
 
     test("timed out request shows 'timed out' in devtools, not 'waiting'", async () => {
@@ -937,6 +1080,17 @@ test.describe("devtools panel UI against live example app", () => {
   });
 
   test.describe("connection", () => {
+    test("rejects an incompatible bridge before interacting with its nodes", async () => {
+      await app.evaluate(() => {
+        Object.assign(window, { legacy: { __FOQUERY_DEVTOOLS_VERSION__: 1, root: {} } });
+      });
+      await panel.fill("#global-name", "legacy");
+      await expect(panel.locator("#tree")).toContainText(
+        "Upgrade the runtime and extension together",
+      );
+      await expect(panel.locator("#focus-btn")).toBeDisabled();
+    });
+
     test("losing the root clears the previous selection, query state and diagnostics", async () => {
       await panel.click('.tree-node-label[data-name="header"]');
       await panel.fill("#xpath-input", "./SelectedItem");

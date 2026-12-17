@@ -134,7 +134,7 @@ describe("FoQuery iframe devtools bridge", () => {
 
     const remoteLeaf = rootNode.query(
       "//CardInIframe//Card/DefaultFocusable",
-    )[0] as Types.XmlElement & {
+    )[0] as Types.FoQueryXmlElement & {
       [FOQUERY_IFRAME_DEVTOOLS_METADATA_KEY]?: { activeElement?: { tag?: string; text?: string } };
     };
 
@@ -156,6 +156,48 @@ describe("FoQuery iframe devtools bridge", () => {
 
     frame.remove();
     iframe.remove();
+  });
+
+  it("keeps availability and the inspector resolver in sync through disconnect and disposal", async () => {
+    const root = new FoQueryRootNode(window);
+    const button = createButton("Target");
+    root.appendLeaf(new FoQueryLeafNode(["Target"], root.root), button);
+    const postMessage = vi.spyOn(window.parent, "postMessage");
+    postMessage.mockClear();
+    const connection = connectFoQueryChildFrameDevtools(root, { parentOrigin: "*" });
+    type TreeMessage = {
+      type: string;
+      snapshot: { children: { devtoolsFrameKey?: string; unavailable?: boolean }[] };
+    };
+    const latest = () =>
+      postMessage.mock.calls
+        .map(([message]) => message as TreeMessage)
+        .filter(({ type }) => type === "tree-state")
+        .at(-1)!.snapshot.children[0];
+    const frames = (
+      window as unknown as {
+        __FOQUERY_DEVTOOLS_FRAMES_V2__: Map<
+          string,
+          (xpath: string) => Types.FoQueryXmlElement | undefined
+        >;
+      }
+    ).__FOQUERY_DEVTOOLS_FRAMES_V2__;
+    const key = latest().devtoolsFrameKey!;
+    try {
+      const resolve = frames.get(key)!;
+      expect(resolve("//Target")?.foQueryLeafNode?.element).toBe(button);
+      button.remove();
+      await vi.waitFor(() => expect(latest().unavailable).toBe(true));
+      expect(latest().devtoolsFrameKey).toBeUndefined();
+      expect(resolve("//Target")).toBeUndefined();
+      document.body.appendChild(button);
+      await vi.waitFor(() => expect(latest().devtoolsFrameKey).toBe(key));
+      expect(latest().unavailable).toBeFalsy();
+    } finally {
+      connection.dispose();
+      button.remove();
+    }
+    expect(frames.has(key)).toBe(false);
   });
 
   it("does not propagate stale remote active-element metadata after focus leaves a nested iframe", () => {

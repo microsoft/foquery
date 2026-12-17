@@ -5,22 +5,25 @@
 import * as Types from "./types.js";
 import { FoQueryParentNode } from "./foquery-parent-node.js";
 import { FoQueryLeafNode } from "./foquery-leaf-node.js";
+import { ownership } from "./dom-ownership.js";
 import { FoQueryRequest, cancelRootRequests } from "./foquery-request.js";
-import { evaluateXPath } from "./xpath-eval.js";
+import { evaluateXPath, queryHistory } from "./xpath-eval.js";
 import { reportError } from "./report-error.js";
 
 export class FoQueryRootNode implements Types.FoQueryRootNode {
-  private _subscriptions: Set<
+  #subscriptions: Set<
     (parentOrLeaf: Types.ParentNode | Types.LeafNode, removed?: boolean) => void
   > = new Set();
 
   public readonly root: Types.RootNode;
+  public readonly history: Types.History = (...args) =>
+    queryHistory(this.root, this.root.xmlElement, ...args);
 
   constructor(
     win: Window & typeof globalThis,
     rootName: string = "Root",
-    options?: {
-      arbiter?: (candidates: Types.XmlElement[]) => Types.XmlElement;
+    options?: Types.HistoryOptions & {
+      arbiter?: (candidates: Types.FoQueryXmlElement[]) => Types.FoQueryXmlElement;
       /** Only used by the development export. */
       devtools?: boolean | string;
     },
@@ -33,6 +36,10 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
       xmlDoc,
       xmlElement: xmlDoc.documentElement,
       name: rootName,
+      history: this.history,
+      query: (xpath) => this.query(xpath),
+      historyLimit: options?.historyLimit,
+      allowHistoryDuplicates: options?.allowHistoryDuplicates,
       parent: undefined,
       children: new Set(),
       leafs: new Set(),
@@ -43,20 +50,20 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
       subscribe: (
         callback: (parentOrLeaf: Types.ParentNode | Types.LeafNode, removed?: boolean) => void,
       ) => {
-        this._subscriptions.add(callback);
+        this.#subscriptions.add(callback);
 
         return () => {
-          this._subscriptions.delete(callback);
+          this.#subscriptions.delete(callback);
         };
       },
 
       notify: (parentOrLeaf: Types.ParentNode | Types.LeafNode, removed?: boolean) => {
         // A throwing subscriber (e.g. a request running a user arbiter or focus callback) must
         // not starve the others or break the tree mutation that triggered the notification.
-        if (!this._subscriptions.size) return;
+        if (!this.#subscriptions.size) return;
         // Iterating a live Set would revisit a subscriber that re-subscribes itself.
-        for (const callback of [...this._subscriptions]) {
-          if (!this._subscriptions.has(callback)) continue;
+        for (const callback of [...this.#subscriptions]) {
+          if (!this.#subscriptions.has(callback)) continue;
           try {
             callback(parentOrLeaf, removed);
           } catch (error) {
@@ -71,7 +78,12 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
   }
 
   public dispose(): void {
+    ownership(this.root).dispose();
     cancelRootRequests(this.root);
+  }
+
+  public getParentForElement(target: EventTarget | null): Types.ParentNode | undefined {
+    return ownership(this.root).find(target);
   }
 
   public appendParent(child: FoQueryParentNode): void {
@@ -82,7 +94,7 @@ export class FoQueryRootNode implements Types.FoQueryRootNode {
     leaf._attach(this.root, element);
   }
 
-  public query(xpath: string): Types.XmlElement[] {
+  public query(xpath: string): Types.FoQueryXmlElement[] {
     // Same context as requestFocus(), so relative XPaths match the same nodes in both.
     return evaluateXPath(this.root.xmlDoc, this.root.xmlElement, xpath);
   }

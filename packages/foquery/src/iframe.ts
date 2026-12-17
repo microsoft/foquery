@@ -5,8 +5,10 @@
 import * as Types from "./types.js";
 import { FoQueryParentNode } from "./foquery-parent-node.js";
 import { FoQueryRequest, trackRootRequest } from "./foquery-request.js";
+import { createFrameDelegation } from "./iframe-delegation.js";
+import { rootForDocument } from "./dom-ownership.js";
 import { RequestStatus } from "./consts.js";
-import { mapXPathBranches } from "./xpath-utils.js";
+import { mapXPathBranches, parseHistoryExpression } from "./xpath-utils.js";
 
 export const FOQUERY_FRAME_MESSAGE_SOURCE = "foquery";
 export const FOQUERY_FRAME_MESSAGE_VERSION = 1;
@@ -16,8 +18,11 @@ type SerializedNodeType = "parent" | "leaf";
 export interface SerializedFoQueryNode {
   type: SerializedNodeType;
   name: string;
+  /** Stable across snapshots while the registration remains the same. */
+  nodeId?: string;
   lastFocused?: number;
   iframe?: boolean;
+  unavailable?: boolean;
   children?: SerializedFoQueryNode[];
 }
 
@@ -55,6 +60,9 @@ export type FoQueryFrameMessage =
       type: "delegate-focus";
       frameId: string;
       requestId: string;
+      originRequestId?: string;
+      historyRequestId?: string;
+      nodeId?: string;
       xpath: string;
       options?: SerializedRequestFocusOptions;
     }
@@ -95,7 +103,7 @@ export interface FoQueryIFrameParentOptions {
    */
   targetOrigin: string;
   verifySource?: boolean;
-  arbiter?: (candidates: Types.XmlElement[]) => Types.XmlElement;
+  arbiter?: (candidates: Types.FoQueryXmlElement[]) => Types.FoQueryXmlElement;
   focus?: string;
 }
 
@@ -123,6 +131,12 @@ export interface FoQueryChildFrameConnection {
 }
 
 const REMOTE_FRAME_ID_ATTR = "foquery-remote-frame-id";
+const FRAME_ROUTE_ATTR = "foquery-frame-route";
+const requestRoute = Symbol("requestRoute");
+interface FrameRequestOptions extends Types.RequestFocusOptions {
+  [requestRoute]?: { frame: Types.ParentNode; requestId: string; historyXPath?: string };
+}
+
 let frameIdCounter = 0;
 let requestIdCounter = 0;
 const activeChildFrameConnections = new WeakMap<
@@ -132,24 +146,29 @@ const activeChildFrameConnections = new WeakMap<
 
 export class FoQueryIFrameParentNode extends FoQueryParentNode {
   /** @internal Optional development build hook, applied before publishing a new snapshot. */
-  public static onImportElement?: (element: Types.XmlElement, node: SerializedFoQueryNode) => void;
+  public static onImportElement?: (
+    element: Types.FoQueryXmlElement,
+    node: SerializedFoQueryNode,
+  ) => void;
 
-  private readonly _frameRoot: Types.RootNode;
-  private readonly _targetOrigin: string;
-  private readonly _verifySource: boolean;
-  private readonly _pendingRequests = new Map<string, FoQueryFrameRequest>();
-  private readonly _childRequests = new Map<string, Types.Request>();
-  private readonly _onMessage: (event: MessageEvent) => void;
-  private readonly _explicitFrameId: boolean;
-  private _frameId: string;
-  private _childRootName: string | undefined;
-  private _connected = false;
-  private _disposed = false;
+  readonly #frameRoot: Types.RootNode;
+  readonly #routeId = createFrameId();
+  readonly #targetOrigin: string;
+  readonly #verifySource: boolean;
+  readonly #pendingRequests = new Map<string, FoQueryFrameRequest>();
+  readonly #childRequests = new Map<string, Types.Request>();
+  readonly #onMessage: (event: MessageEvent) => void;
+  readonly #explicitFrameId: boolean;
+  #frameId: string;
+  #childRootName: string | undefined;
+  #connected = false;
+  #disposed = false;
+  #unbindRegion?: () => void;
 
   public readonly iframe: HTMLIFrameElement;
 
   public get frameId(): string {
-    return this._frameId;
+    return this.#frameId;
   }
 
   constructor(
@@ -160,79 +179,85 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
   ) {
     const targetOrigin = requireOrigin(options?.targetOrigin, "targetOrigin");
     super(name, root, options);
-    this._frameRoot = root;
+    this.#frameRoot = root;
     this.iframe = iframe;
-    this._explicitFrameId = options.frameId !== undefined;
-    this._frameId = options.frameId ?? createFrameId();
-    this._targetOrigin = targetOrigin;
-    this._verifySource = options.verifySource ?? true;
+    this.#explicitFrameId = options.frameId !== undefined;
+    this.#frameId = options.frameId ?? createFrameId();
+    this.#targetOrigin = targetOrigin;
+    this.#verifySource = options.verifySource ?? true;
 
     this._initElementMetadata();
 
-    this._onMessage = (event) => {
-      this._handleMessage(event);
+    this.#onMessage = (event) => {
+      this.#handleMessage(event);
     };
-    this._connect();
+    this.#connect();
   }
 
   protected override _initElementMetadata(): void {
     this.xmlElement.setAttribute("foquery-iframe", "true");
-    (this.xmlElement as Types.XmlElement).foQueryIFrameParentNode = this.node;
+    this.xmlElement.setAttribute(FRAME_ROUTE_ATTR, this.#routeId);
+    (this.xmlElement as Types.FoQueryXmlElement).foQueryIFrameParentNode = this.node;
   }
 
   /** @internal */
   public override _attach(parent: Types.ParentNode): void {
-    this._connect();
+    this.#connect();
     super._attach(parent);
+    if (this.#connected) this.#unbindRegion ??= this.bindRegion(this.iframe);
   }
 
   /** Detaches the node; it reconnects to the iframe when appended again. */
   public override remove(): void {
-    this._disconnect();
+    this.#disconnect();
     super.remove();
   }
 
   /** Permanently stops listening to the iframe. */
   public dispose(): void {
-    this._disposed = true;
-    this._disconnect();
+    this.#disposed = true;
+    this.#disconnect();
   }
 
-  private _connect(): void {
-    if (this._connected || this._disposed) return;
-    this._connected = true;
+  #connect(): void {
+    if (this.#connected || this.#disposed) return;
+    this.#connected = true;
 
-    this._frameRoot.window.addEventListener("message", this._onMessage);
-    this.node.iframeDelegateFocus = (xpath, requestOptions) =>
-      this._delegateFocus(xpath, requestOptions);
+    this.#frameRoot.window.addEventListener("message", this.#onMessage);
+    this.node.createFrameDelegation = createFrameDelegation;
+    this.node.iframeDelegateFocus = (xpath, requestOptions, nodeId) =>
+      this.#delegateFocus(xpath, requestOptions, nodeId);
 
     // The child only (re)sends its tree on changes and right after connecting, which
     // may have happened before this node existed.
-    this._requestTreeState();
+    this.#requestTreeState();
   }
 
-  private _disconnect(): void {
-    if (!this._connected) return;
-    this._connected = false;
+  #disconnect(): void {
+    if (!this.#connected) return;
+    this.#connected = false;
+    this.#unbindRegion?.();
+    this.#unbindRegion = undefined;
 
-    this._frameRoot.window.removeEventListener("message", this._onMessage);
+    this.#frameRoot.window.removeEventListener("message", this.#onMessage);
     // Keep the entries until their promise handlers answer the still-live child.
-    this._childRequests.forEach((request) => request.cancel());
-    this._pendingRequests.forEach((request) => request.cancel());
-    this._pendingRequests.clear();
+    this.#childRequests.forEach((request) => request.cancel());
+    this.#pendingRequests.forEach((request) => request.cancel());
+    this.#pendingRequests.clear();
+    this.node.createFrameDelegation = undefined;
     this.node.iframeDelegateFocus = undefined;
 
     // Without a delegate, stale remote elements would match but could never be focused.
-    if (this._removeRemoteSnapshot()) {
-      this._frameRoot.notify(this.node);
+    if (this.#removeRemoteSnapshot()) {
+      this.#frameRoot.notify(this.node);
     }
   }
 
-  private _requestTreeState(): void {
+  #requestTreeState(): void {
     const childWindow = this.iframe.contentWindow;
-    if (!childWindow || !mayPostTo(childWindow, this._targetOrigin)) return;
+    if (!childWindow || !mayPostTo(childWindow, this.#targetOrigin)) return;
 
-    this._postToChild({
+    this.#postToChild({
       source: FOQUERY_FRAME_MESSAGE_SOURCE,
       version: FOQUERY_FRAME_MESSAGE_VERSION,
       type: "request-tree-state",
@@ -240,23 +265,23 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
     });
   }
 
-  private _handleMessage(event: MessageEvent): void {
+  #handleMessage(event: MessageEvent): void {
     const message = parseFoQueryFrameMessage(event.data);
     if (!message) return;
-    if (!this._acceptsOrigin(event.origin)) return;
+    if (!this.#acceptsOrigin(event.origin)) return;
     const fromIframe =
       this.iframe.contentWindow !== null && event.source === this.iframe.contentWindow;
-    if (this._verifySource && !fromIframe) return;
+    if (this.#verifySource && !fromIframe) return;
 
     if (message.frameId !== this.frameId) {
       // Only the window loaded in this iframe may announce which frameId it uses.
       const announcesFrame = message.type === "child-ready" || message.type === "tree-state";
-      if (this._explicitFrameId || !fromIframe || !announcesFrame) return;
+      if (this.#explicitFrameId || !fromIframe || !announcesFrame) return;
       if (message.type === "tree-state") {
-        this._importSnapshot(message.snapshot, message.frameId);
+        this.#importSnapshot(message.snapshot, message.frameId);
       } else {
-        this._resetDocument(message.frameId);
-        this._frameRoot.notify(this.node);
+        this.#resetDocument(message.frameId);
+        this.#frameRoot.notify(this.node);
       }
       return;
     }
@@ -276,65 +301,65 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
     if (message.frameId !== this.frameId) return;
 
     if (message.type === "child-ready") {
-      if (this._resetDocument(message.frameId)) this._frameRoot.notify(this.node);
+      if (this.#resetDocument(message.frameId)) this.#frameRoot.notify(this.node);
     } else if (message.type === "tree-state") {
-      this._importSnapshot(message.snapshot, message.frameId);
+      this.#importSnapshot(message.snapshot, message.frameId);
     } else if (message.type === "focus-result") {
-      this._pendingRequests
+      this.#pendingRequests
         .get(message.requestId)
         ?.complete(message.status, parseCancelReason(message.cancelReason));
-      this._pendingRequests.delete(message.requestId);
+      this.#pendingRequests.delete(message.requestId);
     } else if (message.type === "request-focus") {
-      this._handleChildRequestFocus(message);
+      this.#handleChildRequestFocus(message);
     } else if (message.type === "cancel-focus") {
-      const request = this._childRequests.get(message.requestId);
-      this._childRequests.delete(message.requestId);
+      const request = this.#childRequests.get(message.requestId);
+      this.#childRequests.delete(message.requestId);
       request?.cancel();
     }
   }
 
-  private _resetDocument(frameId: string): boolean {
+  #resetDocument(frameId: string): boolean {
     // Even a document that reuses the id cannot answer its predecessor's requests.
-    this._childRequests.forEach((request) => request.cancel());
-    this._childRequests.clear();
-    this._pendingRequests.forEach((request) => request.complete(RequestStatus.Canceled));
-    this._pendingRequests.clear();
-    const removed = this._removeRemoteSnapshot();
-    this._frameId = frameId;
+    this.#childRequests.forEach((request) => request.cancel());
+    this.#childRequests.clear();
+    this.#pendingRequests.forEach((request) => request.complete(RequestStatus.Canceled));
+    this.#pendingRequests.clear();
+    const removed = this.#removeRemoteSnapshot();
+    this.#frameId = frameId;
     return removed;
   }
 
-  private _acceptsOrigin(origin: string): boolean {
-    return this._targetOrigin === "*" || origin === this._targetOrigin;
+  #acceptsOrigin(origin: string): boolean {
+    return this.#targetOrigin === "*" || origin === this.#targetOrigin;
   }
 
-  private _importSnapshot(snapshot: SerializedFoQueryNode, frameId: string): void {
-    let remoteChildren: Types.XmlElement[];
+  #importSnapshot(snapshot: SerializedFoQueryNode, frameId: string): void {
+    let remoteChildren: Types.FoQueryXmlElement[];
     try {
       if (snapshot?.type !== "parent" || typeof snapshot.name !== "string") return;
       // The root itself isn't imported, but its name is used to rebase child requests.
-      if (snapshot.name !== this._childRootName)
-        this._frameRoot.xmlDoc.createElement(snapshot.name);
+      if (snapshot.name !== this.#childRootName)
+        this.#frameRoot.xmlDoc.createElement(snapshot.name);
       // The child evaluates delegated paths from its own root element, whatever its name.
-      remoteChildren = this._createRemoteChildren(snapshot, "/*", frameId);
+      remoteChildren = this.#createRemoteChildren(snapshot, "/*", frameId);
     } catch {
       // Malformed snapshot (e.g. invalid XML names) — keep the previous one.
       return;
     }
 
-    if (frameId !== this.frameId) this._resetDocument(frameId);
-    else this._removeRemoteSnapshot();
-    this._childRootName = snapshot.name;
+    if (frameId !== this.frameId) this.#resetDocument(frameId);
+    else this.#removeRemoteSnapshot();
+    this.#childRootName = snapshot.name;
 
     for (const child of remoteChildren) {
       this.xmlElement.appendChild(child);
     }
 
-    this._frameRoot.notify(this.node);
+    this.#frameRoot.notify(this.node);
   }
 
-  private _removeRemoteSnapshot(): boolean {
-    this._childRootName = undefined;
+  #removeRemoteSnapshot(): boolean {
+    this.#childRootName = undefined;
     let removed = false;
     for (const child of Array.from(this.xmlElement.children)) {
       if (child.getAttribute(REMOTE_FRAME_ID_ATTR) === this.frameId) {
@@ -345,11 +370,11 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
     return removed;
   }
 
-  private _createRemoteChildren(
+  #createRemoteChildren(
     node: SerializedFoQueryNode,
     parentXPath: string,
     frameId: string,
-  ): Types.XmlElement[] {
+  ): Types.FoQueryXmlElement[] {
     const children = getSerializedChildren(node);
     const steps = getXPathSteps(
       children.map((child) => {
@@ -360,16 +385,16 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
       }),
     );
     return children.map((child, index) =>
-      this._createRemoteElement(child, `${parentXPath}/${steps[index]}`, frameId),
+      this.#createRemoteElement(child, `${parentXPath}/${steps[index]}`, frameId),
     );
   }
 
-  private _createRemoteElement(
+  #createRemoteElement(
     node: SerializedFoQueryNode,
     childXPath: string,
     frameId: string,
-  ): Types.XmlElement {
-    const xmlElement = this._frameRoot.xmlDoc.createElement(node.name) as Types.XmlElement;
+  ): Types.FoQueryXmlElement {
+    const xmlElement = this.#frameRoot.xmlDoc.createElement(node.name) as Types.FoQueryXmlElement;
 
     xmlElement.setAttribute("type", node.type === "leaf" ? "leaf" : "parent");
     xmlElement.setAttribute(REMOTE_FRAME_ID_ATTR, frameId);
@@ -385,23 +410,31 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
       iframeParentNode: this.node,
       iframeElement: new WeakRef(this.iframe),
       frameId,
-      targetOrigin: this._targetOrigin,
+      targetOrigin: this.#targetOrigin,
       childXPath,
+      nodeId: typeof node.nodeId === "string" ? node.nodeId : undefined,
       leaf: node.type === "leaf",
+      unavailable: node.unavailable === true,
       lastFocused,
     };
 
     FoQueryIFrameParentNode.onImportElement?.(xmlElement, node);
-    for (const child of this._createRemoteChildren(node, childXPath, frameId)) {
+    for (const child of this.#createRemoteChildren(node, childXPath, frameId)) {
       xmlElement.appendChild(child);
     }
 
     return xmlElement;
   }
 
-  private _delegateFocus(xpath: string, options?: Types.RequestFocusOptions): Types.Request {
+  #delegateFocus(
+    xpath: string,
+    options?: FrameRequestOptions,
+    nodeId?: string,
+  ): FoQueryFrameRequest {
+    const childWindow = this.iframe.contentWindow;
     const request: FoQueryFrameRequest = new FoQueryFrameRequest(xpath, () => {
-      this._postToChild({
+      if (childWindow !== this.iframe.contentWindow) return;
+      this.#postToChild({
         source: FOQUERY_FRAME_MESSAGE_SOURCE,
         version: FOQUERY_FRAME_MESSAGE_VERSION,
         type: "cancel-focus",
@@ -409,43 +442,63 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
         requestId: request.requestId,
       });
     });
-    this._pendingRequests.set(request.requestId, request);
+    this.#pendingRequests.set(request.requestId, request);
 
-    this._postToChild({
+    const route = options?.[requestRoute];
+    // Only a return trip to the originating frame depends on its pending request.
+    const returning = route?.frame === this.node ? route : undefined;
+    this.#postToChild({
       source: FOQUERY_FRAME_MESSAGE_SOURCE,
       version: FOQUERY_FRAME_MESSAGE_VERSION,
       type: "delegate-focus",
       frameId: this.frameId,
       requestId: request.requestId,
-      xpath,
+      xpath: returning?.historyXPath ?? xpath,
+      historyRequestId: returning?.historyXPath ? returning.requestId : undefined,
+      originRequestId: returning?.requestId,
+      nodeId: returning?.historyXPath ? undefined : nodeId,
       options: serializeRequestFocusOptions(options),
     });
 
     request.promise.finally(() => {
-      this._pendingRequests.delete(request.requestId);
+      this.#pendingRequests.delete(request.requestId);
     });
 
     return request;
   }
 
-  private _handleChildRequestFocus(
-    message: Extract<FoQueryFrameMessage, { type: "request-focus" }>,
-  ): void {
-    const frameXPath = getAbsoluteXPath(this.xmlElement);
-    const coordinatedXPath = mapXPathBranches(message.xpath, (path) =>
-      isFrameLocalXPath(this.xmlElement, path)
-        ? joinFrameXPath(frameXPath, path, this._childRootName)
-        : path,
-    );
+  #handleChildRequestFocus(message: Extract<FoQueryFrameMessage, { type: "request-focus" }>): void {
+    const history = parseHistoryExpression(message.xpath);
+    // History visits aren't in the snapshot. Route through the frame's imported
+    // children for app coordination, but let the sender arbitrate its own history.
+    // Bind to the frame instance, not its position among same-named siblings.
+    const frameXPath = history
+      ? `//*[@${FRAME_ROUTE_ATTR}='${this.#routeId}']`
+      : getAbsoluteXPath(this.xmlElement);
+    const coordinatedXPath = history
+      ? `${frameXPath}/*[@${REMOTE_FRAME_ID_ATTR}]`
+      : mapXPathBranches(message.xpath, (path) =>
+          isFrameLocalXPath(this.xmlElement, path)
+            ? joinFrameXPath(frameXPath, path, this.#childRootName)
+            : path,
+        );
+    const options: FrameRequestOptions = {
+      ...message.options,
+      [requestRoute]: {
+        frame: this.node,
+        requestId: message.requestId,
+        historyXPath: history ? message.xpath : undefined,
+      },
+    };
     const coordinatedRequest =
-      this._frameRoot.requestFocus?.(coordinatedXPath, message.options) ??
-      new FoQueryRequest(coordinatedXPath, this._frameRoot, message.options);
-    this._childRequests.set(message.requestId, coordinatedRequest);
+      this.#frameRoot.requestFocus?.(coordinatedXPath, options) ??
+      new FoQueryRequest(coordinatedXPath, this.#frameRoot, options);
+    this.#childRequests.set(message.requestId, coordinatedRequest);
     coordinatedRequest.promise.then((status) => {
       // Untracked: the child canceled it, or the document that asked is gone.
-      if (this._childRequests.get(message.requestId) !== coordinatedRequest) return;
-      this._childRequests.delete(message.requestId);
-      this._postToChild({
+      if (this.#childRequests.get(message.requestId) !== coordinatedRequest) return;
+      this.#childRequests.delete(message.requestId);
+      this.#postToChild({
         source: FOQUERY_FRAME_MESSAGE_SOURCE,
         version: FOQUERY_FRAME_MESSAGE_VERSION,
         type: "focus-result",
@@ -457,17 +510,20 @@ export class FoQueryIFrameParentNode extends FoQueryParentNode {
     });
   }
 
-  private _postToChild(message: FoQueryFrameMessage): void {
+  #postToChild(message: FoQueryFrameMessage): void {
     const childWindow = this.iframe.contentWindow;
     if (!childWindow) return;
 
-    childWindow.postMessage(message, this._targetOrigin);
+    childWindow.postMessage(message, this.#targetOrigin);
   }
 }
 
 /** @internal Extension points used by the devtools build of the child connection. */
 export interface FoQueryChildFrameHooks {
-  serializeTree?: (xmlElement: Types.XmlElement) => SerializedFoQueryNode;
+  onSerializeElement?: (
+    xmlElement: Types.FoQueryXmlElement,
+    snapshot: SerializedFoQueryNode,
+  ) => void;
   onDispose?: () => void;
   /** Receives verified messages for this frame whose type the protocol doesn't handle. */
   onUnknownMessage?: (message: { type: string; frameId: string } & Record<string, unknown>) => void;
@@ -490,8 +546,6 @@ export function connectChildFrame(
   if (activeChildFrameConnections.has(rootNode)) {
     throw new Error("FoQuery child frame root is already connected");
   }
-  const serializeTree = hooks?.serializeTree ?? serializeFoQueryTree;
-
   const frameId = options.frameId ?? createFrameId();
   const verifySource = options.verifySource ?? true;
   const win = rootNode.root.window;
@@ -500,10 +554,14 @@ export function connectChildFrame(
   const originalRequestFocus = rootNode.requestFocus.bind(rootNode);
   const originalRootRequestFocus = rootNode.root.requestFocus;
   const pendingRequests = new Map<string, FoQueryFrameRequest>();
-  const delegatedRequests = new Map<string, Types.Request>();
+  const delegatedRequests = new Map<string, FoQueryRequest>();
+  const availability = new Map<Types.FoQueryXmlElement, boolean>();
+  const unavailableTargets = new Set<Types.FoQueryXmlElement>();
+  const observedShadows = new WeakSet<ShadowRoot>();
   let readyTreeStateTimeout: ReturnType<typeof setTimeout> | undefined;
   let readyTreeStateInterval: ReturnType<typeof setInterval> | undefined;
   let focusTreeStateTimeout: ReturnType<typeof setTimeout> | undefined;
+  let availabilityTimeout: ReturnType<typeof setTimeout> | undefined;
   let treeStateScheduled = false;
   let disposed = false;
 
@@ -513,22 +571,54 @@ export function connectChildFrame(
     win.parent?.postMessage(message, parentOrigin);
   };
 
+  // A detached registration may be inserted straight into an unobserved shadow root.
+  // Only keep a timer while there are unavailable targets to check.
+  const checkUnavailable = () => {
+    availabilityTimeout = undefined;
+    for (const element of unavailableTargets) {
+      if (!isUnavailable(element)) {
+        scheduleTreeState();
+        return;
+      }
+    }
+    if (unavailableTargets.size) availabilityTimeout = setTimeout(checkUnavailable, 50);
+  };
+
   const postTreeState = () => {
     treeStateScheduled = false;
     if (disposed || !hasParent) return;
+    availability.clear();
+    unavailableTargets.clear();
+    const tracked = new Set<Types.LeafNode | Types.ParentNode>();
+    const snapshot = serializeTree(rootNode.root.xmlElement, (element, node) => {
+      const remote = element.foQueryRemoteFrameRef;
+      const source = element.foQueryLeafNode ?? remote?.iframeParentNode;
+      // Aliases share one DOM element and a whole imported tree shares one iframe.
+      if (source && !remote?.unavailable && !tracked.has(source)) {
+        tracked.add(source);
+        availability.set(element, !!node.unavailable);
+        if (node.unavailable) unavailableTargets.add(element);
+        const target = element.foQueryLeafNode?.element ?? remote?.iframeElement.deref();
+        let root = target?.getRootNode();
+        while (root instanceof win.ShadowRoot && !observedShadows.has(root)) {
+          observedShadows.add(root);
+          observer.observe(root, { childList: true, subtree: true });
+          root = root.host.getRootNode();
+        }
+      }
+      hooks?.onSerializeElement?.(element, node);
+    });
+    if (unavailableTargets.size) availabilityTimeout ??= setTimeout(checkUnavailable, 50);
     postToParent({
       source: FOQUERY_FRAME_MESSAGE_SOURCE,
       version: FOQUERY_FRAME_MESSAGE_VERSION,
       type: "tree-state",
       frameId,
-      snapshot: serializeTree(rootNode.root.xmlElement),
+      snapshot,
     });
   };
 
-  const requestFocus = (
-    xpath: string,
-    requestOptions?: Types.RequestFocusOptions,
-  ): Types.Request => {
+  const requestFocus = (xpath: string, requestOptions?: FrameRequestOptions): Types.Request => {
     if (disposed) {
       const request = new FoQueryFrameRequest(xpath);
       request.complete(RequestStatus.Canceled);
@@ -538,9 +628,14 @@ export function connectChildFrame(
 
     // The parent uses the snapshot to decide which branches are local to this frame.
     if (treeStateScheduled) postTreeState();
-    const request: FoQueryFrameRequest = new FoQueryFrameRequest(xpath, () => {
-      postCancel(request.requestId);
-    });
+    const request: FoQueryFrameRequest = new FoQueryFrameRequest(
+      xpath,
+      () => {
+        request.delegation?.cancel();
+        postCancel(request.requestId);
+      },
+      requestOptions?.[requestRoute],
+    );
     const untrack = trackRootRequest(rootNode.root, request);
     pendingRequests.set(request.requestId, request);
     postToParent({
@@ -549,15 +644,14 @@ export function connectChildFrame(
       type: "request-focus",
       frameId,
       requestId: request.requestId,
-      xpath,
+      xpath: request.route?.historyXPath ?? xpath,
       options: serializeRequestFocusOptions(requestOptions),
     });
     // The parent may never answer (no FoQuery parent node, or not connected yet).
     const timeoutId = requestOptions?.timeout
       ? setTimeout(() => {
-          if (request.complete(RequestStatus.TimedOut)) {
-            postCancel(request.requestId);
-          }
+          request.withdraw();
+          request.complete(RequestStatus.TimedOut);
         }, requestOptions.timeout)
       : undefined;
     request.promise.finally(() => {
@@ -578,6 +672,18 @@ export function connectChildFrame(
     });
   };
 
+  const onInteraction = (event: Event) => {
+    if (!pendingRequests.size) return;
+    const path = event.composedPath();
+    if (path.some((target) => (target as Element).hasAttribute?.("data-foquery-ignore"))) return;
+    for (const request of pendingRequests.values()) {
+      // While delegated, the local request observes its own interactions (including
+      // focus entering a nested iframe). Its constructor can also focus synchronously.
+      if (request.ownFocus || request.delegation?.status === RequestStatus.Waiting) continue;
+      request.cancel(event.type === "focusin" ? "focus-moved" : "user-click");
+    }
+  };
+
   const onMessage = (event: MessageEvent) => {
     const message = parseFoQueryFrameMessage(event.data);
     if (!message) return;
@@ -592,11 +698,37 @@ export function connectChildFrame(
     if (message.frameId !== frameId) return;
 
     if (message.type === "delegate-focus") {
-      const localRequest = new FoQueryRequest(message.xpath, rootNode.root, message.options, {
-        skipAppCoordination: true,
-      });
+      const originId = message.originRequestId ?? message.historyRequestId;
+      const forwarded = originId === undefined ? undefined : pendingRequests.get(originId);
+      if (originId !== undefined && forwarded?.status !== RequestStatus.Waiting) return;
+      if (
+        message.historyRequestId !== undefined &&
+        (forwarded?.route?.historyXPath ?? forwarded?.xpath) !== message.xpath
+      )
+        return;
+      // A nested frame resumes its own hop; only the originating child evaluates history().
+      const requestOptions: FrameRequestOptions | undefined = forwarded?.route
+        ? { ...message.options, [requestRoute]: forwarded.route }
+        : message.options;
+      const localRequest = new FoQueryRequest(
+        message.historyRequestId !== undefined && forwarded ? forwarded.xpath : message.xpath,
+        rootNode.root,
+        requestOptions,
+        {
+          skipAppCoordination: true,
+          acceptMatch:
+            message.nodeId === undefined
+              ? undefined
+              : (element) => getNodeId(element) === message.nodeId,
+          onOwnFocus: (active) => {
+            if (forwarded) forwarded.ownFocus = active;
+          },
+        },
+      );
+      if (forwarded) forwarded.delegation = localRequest;
       delegatedRequests.set(message.requestId, localRequest);
       localRequest.promise.then((status) => {
+        if (forwarded?.delegation === localRequest) forwarded.delegation = undefined;
         delegatedRequests.delete(message.requestId);
         postToParent({
           source: FOQUERY_FRAME_MESSAGE_SOURCE,
@@ -616,7 +748,8 @@ export function connectChildFrame(
         ?.complete(message.status, parseCancelReason(message.cancelReason));
       pendingRequests.delete(message.requestId);
     } else if (message.type === "cancel-focus") {
-      delegatedRequests.get(message.requestId)?.cancel();
+      // Don't acknowledge a nested cancellation until it has reached the next hop.
+      delegatedRequests.get(message.requestId)?.cancelAfterDelegatedFocusSettles(250);
     } else if (
       message.type !== "tree-state" &&
       message.type !== "request-focus" &&
@@ -649,7 +782,21 @@ export function connectChildFrame(
 
   win.addEventListener("message", onMessage);
   win.document.addEventListener("focusin", scheduleFocusTreeState, true);
+  win.document.addEventListener("focusin", onInteraction, true);
+  win.document.addEventListener("mousedown", onInteraction, true);
   const unsubscribe = rootNode.root.subscribe(scheduleTreeState);
+  // DOM attachment can change without registration changes. Keep unavailable nodes
+  // in the snapshot so native XPath positions still match the child document.
+  const observer = new win.MutationObserver(() => {
+    if (treeStateScheduled) return;
+    for (const [element, unavailable] of availability) {
+      if (isUnavailable(element) !== unavailable) {
+        scheduleTreeState();
+        break;
+      }
+    }
+  });
+  if (hasParent) observer.observe(win.document, { childList: true, subtree: true });
 
   rootNode.requestFocus = requestFocus;
   rootNode.root.requestFocus = requestFocus;
@@ -703,7 +850,13 @@ export function connectChildFrame(
       disposed = true;
       win.removeEventListener("message", onMessage);
       win.document.removeEventListener("focusin", scheduleFocusTreeState, true);
+      win.document.removeEventListener("focusin", onInteraction, true);
+      win.document.removeEventListener("mousedown", onInteraction, true);
       unsubscribe();
+      observer.disconnect();
+      availability.clear();
+      unavailableTargets.clear();
+      clearTimeout(availabilityTimeout);
       if (focusTreeStateTimeout !== undefined) {
         clearTimeout(focusTreeStateTimeout);
         focusTreeStateTimeout = undefined;
@@ -732,20 +885,61 @@ export function connectChildFrame(
   return connection;
 }
 
-export function serializeFoQueryTree(xmlElement: Types.XmlElement): SerializedFoQueryNode {
+export function serializeFoQueryTree(xmlElement: Types.FoQueryXmlElement): SerializedFoQueryNode {
+  return serializeTree(xmlElement);
+}
+
+const nodeIds = new WeakMap<Types.FoQueryXmlElement, string>();
+const nodeIdPrefix = randomIdPart();
+let nodeIdCounter = 0;
+
+function getNodeId(element: Types.FoQueryXmlElement): string {
+  // Imports recreate XML elements on every snapshot. Preserve the nested identity,
+  // scoped to its iframe so siblings with independent counters remain distinct.
+  const remote = element.foQueryRemoteFrameRef;
+  if (remote?.nodeId !== undefined)
+    return `${getNodeId(remote.iframeParentNode.xmlElement)}:${remote.nodeId}`;
+  let id = nodeIds.get(element);
+  if (!id) {
+    id = `${nodeIdPrefix}-${++nodeIdCounter}`;
+    nodeIds.set(element, id);
+  }
+  return id;
+}
+
+function isUnavailable(element: Types.FoQueryXmlElement): boolean {
+  const leaf = element.foQueryLeafNode;
+  const remote = element.foQueryRemoteFrameRef;
+  if (!leaf && !remote) return false;
+  const frame = remote?.iframeElement.deref();
+  const target = frame ?? leaf?.element;
+  if (!target?.isConnected || (remote && (remote.unavailable || !frame?.contentWindow)))
+    return true;
+  const root = rootForDocument(element.ownerDocument);
+  return !!root && target.ownerDocument !== root.window.document;
+}
+
+function serializeTree(
+  xmlElement: Types.FoQueryXmlElement,
+  onSerializeElement?: FoQueryChildFrameHooks["onSerializeElement"],
+): SerializedFoQueryNode {
   const type = xmlElement.getAttribute("type") === "leaf" ? "leaf" : "parent";
   const lastFocusedAttr = xmlElement.getAttribute("lastFocused");
   const lastFocused = lastFocusedAttr === null ? undefined : Number(lastFocusedAttr);
 
-  return {
+  const snapshot: SerializedFoQueryNode = {
     type,
     name: xmlElement.tagName,
+    nodeId: getNodeId(xmlElement),
     lastFocused: Number.isFinite(lastFocused) ? lastFocused : undefined,
     iframe: xmlElement.getAttribute("foquery-iframe") === "true",
+    unavailable: isUnavailable(xmlElement) || undefined,
     children: Array.from(xmlElement.children).map((child) =>
-      serializeFoQueryTree(child as Types.XmlElement),
+      serializeTree(child as Types.FoQueryXmlElement, onSerializeElement),
     ),
   };
+  onSerializeElement?.(xmlElement, snapshot);
+  return snapshot;
 }
 
 /** @internal Origins are required so that accepting any sender (`"*"`) is a deliberate choice. */
@@ -782,6 +976,9 @@ function parseFoQueryFrameMessage(data: unknown): FoQueryFrameMessage | undefine
     case "delegate-focus":
       if (typeof fields.requestId !== "string" || typeof fields.xpath !== "string") {
         return undefined;
+      }
+      for (const field of ["historyRequestId", "originRequestId", "nodeId"]) {
+        if (fields[field] !== undefined && typeof fields[field] !== "string") return undefined;
       }
       if (message.options !== undefined) {
         const options = message.options;
@@ -944,36 +1141,47 @@ function hasDescendantWithTagName(element: Element, tagName: string): boolean {
 }
 
 class FoQueryFrameRequest implements Types.DelegatedRequest {
-  private _resolve: ((status: Types.RequestStatus) => void) | undefined;
+  #resolve: ((status: Types.RequestStatus) => void) | undefined;
+  #onCancel?: () => void;
 
   public readonly requestId = createRequestId();
   public readonly promise: Promise<Types.RequestStatus>;
   public readonly diagnostics = undefined;
   public status: Types.RequestStatus = RequestStatus.Waiting;
   public cancelReason: Types.CancelReason | undefined;
+  public delegation?: FoQueryRequest;
+  public ownFocus = false;
 
   constructor(
     public readonly xpath: string,
-    private readonly _onCancel?: () => void,
+    onCancel?: () => void,
+    readonly route?: FrameRequestOptions[typeof requestRoute],
   ) {
+    this.#onCancel = onCancel;
     this.promise = new Promise((resolve) => {
-      this._resolve = resolve;
+      this.#resolve = resolve;
     });
   }
 
   public complete(status: Types.RequestStatus, cancelReason?: Types.CancelReason): boolean {
-    if (!this._resolve) return false;
+    if (!this.#resolve) return false;
     this.status = status;
     if (status === RequestStatus.Canceled) this.cancelReason = cancelReason;
-    this._resolve(status);
-    this._resolve = undefined;
+    this.#resolve(status);
+    this.#resolve = undefined;
+    this.#onCancel = undefined;
     return true;
   }
 
+  public withdraw(): void {
+    const cancel = this.#onCancel;
+    this.#onCancel = undefined;
+    cancel?.();
+  }
+
   /** Cancels locally and tells the other frame to stop working on the request. */
-  public cancel(): void {
-    if (this.complete(RequestStatus.Canceled)) {
-      this._onCancel?.();
-    }
+  public cancel(reason?: Types.CancelReason): void {
+    this.withdraw();
+    this.complete(RequestStatus.Canceled, reason);
   }
 }
